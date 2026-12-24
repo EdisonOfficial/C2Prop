@@ -152,10 +152,7 @@ run_case "P3" "insertion_sort"    "benchmarks/insertion_sort/insertion_sort.c"  
 # Unsupported syntax
 run_case "P3" "unsupported_ptr"   "benchmarks/unsupported_ptr.c"                 "benchmarks/add_u32/Spec.lean"       "-"                                              "UNSUPPORTED"
 
-# Direction 1: Complexity Verification
-run_case "D1" "linear_search_cost"  "benchmarks/linear_search/linear_search_ok.c"  "benchmarks/complexity/linear_search_cost/Spec.lean"  "benchmarks/complexity/linear_search_cost/Proof_ok.lean"  "VERIFIED"
-run_case "D1" "binary_search_cost"  "benchmarks/binary_search/binary_search.c"     "benchmarks/complexity/binary_search_cost/Spec.lean"  "benchmarks/complexity/binary_search_cost/Proof_ok.lean"  "VERIFIED"
-run_case "D1" "insertion_sort_cost" "benchmarks/insertion_sort/insertion_sort.c"   "benchmarks/complexity/insertion_sort_cost/Spec.lean" "benchmarks/complexity/insertion_sort_cost/Proof_ok.lean" "VERIFIED"
+# Bellman-Ford correctness and additional C11 cases
 run_case "D1" "bellman_ford"        "benchmarks/bellman_ford/bellman_ford.c"       "benchmarks/bellman_ford/Spec.lean"                   "benchmarks/bellman_ford/Proof_ok.lean"                   "VERIFIED"
 run_case "S4" "shift_u32_ub"        "benchmarks/shift_ub/shift_u32.c"              "benchmarks/shift_ub/Spec.lean"                       "benchmarks/shift_ub/Proof_refute.lean"                   "REFUTED"
 run_case "S5" "sum_i64"             "benchmarks/sum_i64/sum_i64.c"                 "benchmarks/sum_i64/Spec.lean"                        "benchmarks/sum_i64/Proof_ok.lean"                        "VERIFIED"

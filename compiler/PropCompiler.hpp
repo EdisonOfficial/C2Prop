@@ -18,8 +18,7 @@ std::string emitStmtLean(const StmtAst& stmt);
 
 std::string emitGeneratedLean(const FunctionAst& fn,
                               const std::string& sourceBasename,
-                              bool hasPre,
-                              bool hasCost = false);
+                              bool hasPre);
 
 std::string emitOptGeneratedLean(const FunctionAst& origFn,
                                  const FunctionAst& optFn,
@@ -47,8 +46,7 @@ std::string emitProgStmtLean(const StmtAst& stmt);
 
 std::string emitCppGeneratedLean(const ProgramAst& prog,
                                  const std::string& sourceBasename,
-                                 bool hasPre,
-                                 bool hasCost = false);
+                                 bool hasPre);
 
 CompileResult prepareCppBundle(const ProgramAst& prog,
                                const std::string& sourcePath,

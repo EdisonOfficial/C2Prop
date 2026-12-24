@@ -7,7 +7,7 @@ theorem refuted : ¬ C2Prop.Generated.obligation := by
   let n : C2Prop.I32 := BitVec.ofInt 32 65536
   have hPre : sum_i32Pre n := by
     unfold sum_i32Pre; constructor <;> decide
-  obtain ⟨out, c1, c2, _, hOpt, _⟩ := h n hPre
+  obtain ⟨out, c1, c2, _, hOpt⟩ := h n hPre
   cases hOpt with
   | call hBind hStmt _ =>
       change Except.ok [("n", C2Prop.Val.i32 n)] = Except.ok _ at hBind

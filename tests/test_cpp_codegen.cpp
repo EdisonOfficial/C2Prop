@@ -131,7 +131,7 @@ void testMultiFunctionEmit() {
     prog.functions.push_back(std::move(fEven));
     prog.functions.push_back(std::move(fOdd));
 
-    const std::string lean = emitCppGeneratedLean(prog, "mutual.cpp", /*hasPre=*/true, /*hasCost=*/false);
+    const std::string lean = emitCppGeneratedLean(prog, "mutual.cpp", /*hasPre=*/true);
     expectContains(lean, "def compiledProg : C2Prop.CProg", "compiledProg header");
     expectContains(lean, "name := \"is_even\"", "is_even entry");
     expectContains(lean, "name := \"is_odd\"", "is_odd entry");
@@ -140,6 +140,27 @@ void testMultiFunctionEmit() {
     expectContains(lean, "is_evenPre", "precondition reference");
     expectContains(lean, "is_evenSpec", "spec reference");
     expectContains(lean, "C2Prop.ExecProgCall", "top-level call judgment");
+}
+
+
+void testOptEquivalenceOnly() {
+    FunctionAst origFn, optFn;
+    origFn.name = "f";
+    origFn.retType = CTypeKind::I32;
+    origFn.params.push_back({"x", CTypeKind::I32});
+    origFn.body = StmtAst::makeReturn(ExprAst::makeVar("x", CTypeKind::I32));
+    optFn.name = "f";
+    optFn.retType = CTypeKind::I32;
+    optFn.params.push_back({"x", CTypeKind::I32});
+    optFn.body = StmtAst::makeReturn(ExprAst::makeVar("x", CTypeKind::I32));
+
+    const std::string lean = emitOptGeneratedLean(origFn, optFn, "orig.c", "opt.c", /*hasPre=*/true);
+    expectContains(lean, "C2Prop.Exec compiledOrig", "orig exec");
+    expectContains(lean, "C2Prop.Exec compiledOpt", "opt exec");
+    if (lean.find("c2 < c1") != std::string::npos) {
+        std::cerr << "[FAIL] testOptEquivalenceOnly: unexpected 'c2 < c1' speedup clause\n";
+        std::exit(1);
+    }
 }
 
 void testC11Regression() {
@@ -156,7 +177,8 @@ int main() {
     testCppExprCodegen();
     testCppStmtCodegen();
     testMultiFunctionEmit();
+    testOptEquivalenceOnly();
     testC11Regression();
-    std::cout << "ALL C++20 CODEGEN UNIT TESTS PASSED (4/4 suites)\n";
+    std::cout << "ALL C++20 CODEGEN UNIT TESTS PASSED (5/5 suites)\n";
     return 0;
 }

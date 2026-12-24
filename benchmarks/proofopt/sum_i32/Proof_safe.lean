@@ -104,7 +104,7 @@ theorem verified : C2Prop.Generated.obligation := by
     apply C2Prop.ExecStmt.declSome
     · simp [C2Prop.evalExpr]
     · rfl
-  obtain ⟨sOut, cLoop, hLoop, hSOut, hCLoop⟩ :=
+  obtain ⟨sOut, cLoop, hLoop, hSOut, _⟩ :=
     sumLoop_correct n hnLo hnHi n.toNat (0#32) (0#32) (by decide) (by decide) (by simp)
   have hRetOrig : C2Prop.ExecStmt [("i", .i32 n), ("s", .i32 sOut), ("n", .i32 n)]
       (.ret (.var "s")) (.returned (.i32 sOut)) 2 := by
@@ -172,7 +172,7 @@ theorem verified : C2Prop.Generated.obligation := by
           simp [C2Prop.evalExpr, C2Prop.Env.lookup, C2Prop.evalBinOp,
                 hDiv2, hSubNm1, hMulOk, bind, Except.bind]
       · rfl
-    refine ⟨.i32 sOut, ((2 + 2) + cLoop) + 2, 14, hOrigExec, hOptExec, by omega⟩
+    refine ⟨.i32 sOut, ((2 + 2) + cLoop) + 2, 14, hOrigExec, hOptExec⟩
   · have hOdd : n.toInt % 2 = 1 := by omega
     have hHalfEq : Int.tdiv nm1.toInt 2 = nm1.toInt / 2 := Int.tdiv_eq_ediv_of_nonneg (by omega)
     let half : C2Prop.I32 := BitVec.ofInt 32 (Int.tdiv nm1.toInt 2)
@@ -212,4 +212,4 @@ theorem verified : C2Prop.Generated.obligation := by
           simp [C2Prop.evalExpr, C2Prop.Env.lookup, C2Prop.evalBinOp,
                 hSubNm1, hDiv2, hMulOk, bind, Except.bind]
       · rfl
-    refine ⟨.i32 sOut, ((2 + 2) + cLoop) + 2, 14, hOrigExec, hOptExec, by omega⟩
+    refine ⟨.i32 sOut, ((2 + 2) + cLoop) + 2, 14, hOrigExec, hOptExec⟩

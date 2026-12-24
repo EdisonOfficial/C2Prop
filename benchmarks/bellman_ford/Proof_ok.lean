@@ -832,7 +832,7 @@ theorem verified : C2Prop.Generated.obligation := by
     · simp [C2Prop.evalExpr]
     · rfl
   -- 2. for (i = 0; i < n; i++) dist[i] = inf;
-  obtain ⟨distA, cInit, hInit, hLenA, hSetA, hTailA, hCostInit⟩ :=
+  obtain ⟨distA, cInit, hInit, hLenA, hSetA, hTailA, _⟩ :=
     initLoop_correct eu ev ew m dist0 n src inf hNLo hNHi n.toNat dist0 (0#32)
       rfl (by decide) (fun _ _ h => by simp at h) (fun _ _ _ _ => rfl) (by simp)
   -- 3. dist[src] = 0;
@@ -902,15 +902,15 @@ theorem verified : C2Prop.Generated.obligation := by
     intro x h1 h2 hxn
     simp only [distB]; rw [List.getElem_set_ne (by omega)]
     exact hTailA x (by simpa [distB] using h1) h2 hxn
-  obtain ⟨p', dist', iter', cOuter, hOuter, hp', hLen', hSrcZero', hBnd', hOpt', hSound', hTail', hCostOuter⟩ :=
+  obtain ⟨p', dist', iter', cOuter, hOuter, hp', hLen', hSrcZero', hBnd', hOpt', hSound', hTail', _⟩ :=
     outerLoop_correct eu ev ew m dist0 n src inf hPreSave (n.toNat - 1) [] (fun _ h => by simp at h)
       n distB (0#32) hLenB (by decide) hSrcZeroB hBndB hOptB hSoundB hTailB (by simp)
-  -- Compose full ExecVoid + Spec + O(VE) cost bound
+  -- Combine the execution witness with the shortest-path specification.
   refine ⟨p' ++ [("iter", .i32 iter'), ("i", .i32 n),
                  ("eu", .arrI32 eu), ("ev", .arrI32 ev), ("ew", .arrI32 ew),
                  ("m", .i32 m), ("dist", .arrI32 dist'), ("n", .i32 n),
                  ("src", .i32 src), ("inf", .i32 inf)],
-          (((2 + cInit) + 4) + (2 + cOuter)), ?_, ?_, ?_⟩
+          (((2 + cInit) + 4) + (2 + cOuter)), ?_, ?_⟩
   · apply C2Prop.ExecVoid.normalEnd (env := initEnv)
     · rfl
     · rfl
@@ -920,13 +920,3 @@ theorem verified : C2Prop.Generated.obligation := by
         (C2Prop.ExecStmt.seqNormal hDeclIter hOuter)
   · simp only [bellman_fordSpec, lookup_append_of_onlyEUVW hp' (k := "dist") (not_isEUVW (by simp)), C2Prop.Env.lookup]
     exact ⟨hLen', hSrcZero', hBnd', hOpt', hSound', hTail'⟩
-  · unfold bellman_fordCost
-    have hProd : (n.toNat - 1) * (44 * m.toNat + 16) ≤ 44 * n.toNat * m.toNat + 16 * n.toNat := by
-      have hm := Nat.mul_le_mul_right (44 * m.toNat + 16) (show n.toNat - 1 ≤ n.toNat by omega)
-      have hd : n.toNat * (44 * m.toNat + 16) = 44 * n.toNat * m.toNat + 16 * n.toNat := by
-        rw [Nat.mul_add, Nat.mul_comm n.toNat 16]
-        have h1 : n.toNat * (44 * m.toNat) = 44 * n.toNat * m.toNat := by
-          rw [← Nat.mul_assoc, Nat.mul_comm n.toNat 44]
-        omega
-      omega
-    omega
