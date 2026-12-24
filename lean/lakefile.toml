@@ -1,0 +1,6 @@
+name = "c2prop"
+version = "0.1.0"
+defaultTargets = ["C2Prop"]
+
+[[lean_lib]]
+name = "C2Prop"

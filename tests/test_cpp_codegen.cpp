@@ -1,0 +1,162 @@
+#include "../compiler/PropCompiler.hpp"
+#include "../frontend/Ast.hpp"
+
+#include <cassert>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+using namespace c2prop;
+
+namespace {
+
+void expectContains(const std::string& haystack, const std::string& needle, const char* label) {
+    if (haystack.find(needle) == std::string::npos) {
+        std::cerr << "[FAIL] " << label << ": expected substring '" << needle
+                  << "' in:\n" << haystack << "\n";
+        std::exit(1);
+    }
+}
+
+void expectThrows(auto&& fn, const char* label) {
+    try {
+        fn();
+    } catch (const std::runtime_error&) {
+        return;
+    }
+    std::cerr << "[FAIL] " << label << ": expected std::runtime_error\n";
+    std::exit(1);
+}
+
+void testCppExprCodegen() {
+    std::vector<std::unique_ptr<ExprAst>> args;
+    args.push_back(ExprAst::makeVar("n", CTypeKind::I32));
+    auto callExpr = ExprAst::makeCall("fact", CTypeKind::I32, std::move(args));
+    assert(emitProgExprLean(*callExpr) == "(.call \"fact\" [(.var \"n\")])");
+
+    auto minExpr = ExprAst::makeMin(
+        CTypeKind::I32,
+        ExprAst::makeVar("a", CTypeKind::I32),
+        ExprAst::makeVar("b", CTypeKind::I32));
+    assert(emitProgExprLean(*minExpr) == "(.minOp (.var \"a\") (.var \"b\"))");
+
+    auto maxExpr = ExprAst::makeMax(
+        CTypeKind::I32,
+        ExprAst::makeVar("a", CTypeKind::I32),
+        ExprAst::makeVar("b", CTypeKind::I32));
+    assert(emitProgExprLean(*maxExpr) == "(.maxOp (.var \"a\") (.var \"b\"))");
+
+    auto absExpr = ExprAst::makeAbs(CTypeKind::I32, ExprAst::makeVar("x", CTypeKind::I32));
+    assert(emitProgExprLean(*absExpr) == "(.absOp (.var \"x\"))");
+
+    auto sizeExpr = ExprAst::makeVecSize("v");
+    assert(emitProgExprLean(*sizeExpr) == "(.vecSize \"v\")");
+
+    // C11 emitExprLean must strictly reject C++17 AST nodes rather than silently dropping them.
+    expectThrows([&]() { (void)emitExprLean(*callExpr); }, "emitExprLean rejects Call");
+    expectThrows([&]() { (void)emitExprLean(*minExpr); }, "emitExprLean rejects MinOp");
+    expectThrows([&]() { (void)emitExprLean(*maxExpr); }, "emitExprLean rejects MaxOp");
+    expectThrows([&]() { (void)emitExprLean(*absExpr); }, "emitExprLean rejects AbsOp");
+    expectThrows([&]() { (void)emitExprLean(*sizeExpr); }, "emitExprLean rejects VecSize");
+}
+
+void testCppStmtCodegen() {
+    auto sv = StmtAst::makeSwapVar("a", "b");
+    assert(emitProgStmtLean(*sv) == "(.swapVar \"a\" \"b\")");
+
+    auto se = StmtAst::makeSwapElem("arr", ExprAst::makeLitI32(0), ExprAst::makeLitI32(1));
+    assert(emitProgStmtLean(*se) ==
+           "(.swapElem \"arr\" (.litI32 (BitVec.ofInt 32 (0))) (.litI32 (BitVec.ofInt 32 (1))))");
+
+    auto push = StmtAst::makeVecPush("arr", ExprAst::makeLitI32(42));
+    assert(emitProgStmtLean(*push) == "(.vecPush \"arr\" (.litI32 (BitVec.ofInt 32 (42))))");
+
+    auto pop = StmtAst::makeVecPop("arr");
+    assert(emitProgStmtLean(*pop) == "(.vecPop \"arr\")");
+
+    auto rev = StmtAst::makeVecReverse("arr");
+    assert(emitProgStmtLean(*rev) == "(.vecReverse \"arr\")");
+
+    std::vector<std::unique_ptr<ExprAst>> vargs;
+    vargs.push_back(ExprAst::makeVar("x", CTypeKind::I32));
+    auto cv = StmtAst::makeCallVoid("helper", std::move(vargs));
+    assert(emitProgStmtLean(*cv) == "(.callVoid \"helper\" [(.var \"x\")])");
+
+    // C11 emitStmtLean must strictly reject C++17 statement nodes.
+    expectThrows([&]() { (void)emitStmtLean(*sv); }, "emitStmtLean rejects SwapVar");
+    expectThrows([&]() { (void)emitStmtLean(*push); }, "emitStmtLean rejects VecPush");
+    expectThrows([&]() { (void)emitStmtLean(*rev); }, "emitStmtLean rejects VecReverse");
+    expectThrows([&]() { (void)emitStmtLean(*cv); }, "emitStmtLean rejects CallVoid");
+}
+
+void testMultiFunctionEmit() {
+    ProgramAst prog;
+    prog.entryName = "is_even";
+
+    FunctionAst fEven;
+    fEven.name = "is_even";
+    fEven.retType = CTypeKind::I32;
+    fEven.params.push_back({"n", CTypeKind::I32});
+    std::vector<std::unique_ptr<ExprAst>> oddArgs;
+    oddArgs.push_back(ExprAst::makeBinary(
+        ExprKind::Sub, CTypeKind::I32,
+        ExprAst::makeVar("n", CTypeKind::I32),
+        ExprAst::makeLitI32(1)));
+    fEven.body = StmtAst::makeIf(
+        ExprAst::makeBinary(
+            ExprKind::Eq, CTypeKind::I32,
+            ExprAst::makeVar("n", CTypeKind::I32),
+            ExprAst::makeLitI32(0)),
+        StmtAst::makeReturn(ExprAst::makeLitI32(1)),
+        StmtAst::makeReturn(ExprAst::makeCall("is_odd", CTypeKind::I32, std::move(oddArgs))));
+
+    FunctionAst fOdd;
+    fOdd.name = "is_odd";
+    fOdd.retType = CTypeKind::I32;
+    fOdd.params.push_back({"n", CTypeKind::I32});
+    std::vector<std::unique_ptr<ExprAst>> evenArgs;
+    evenArgs.push_back(ExprAst::makeBinary(
+        ExprKind::Sub, CTypeKind::I32,
+        ExprAst::makeVar("n", CTypeKind::I32),
+        ExprAst::makeLitI32(1)));
+    fOdd.body = StmtAst::makeIf(
+        ExprAst::makeBinary(
+            ExprKind::Eq, CTypeKind::I32,
+            ExprAst::makeVar("n", CTypeKind::I32),
+            ExprAst::makeLitI32(0)),
+        StmtAst::makeReturn(ExprAst::makeLitI32(0)),
+        StmtAst::makeReturn(ExprAst::makeCall("is_even", CTypeKind::I32, std::move(evenArgs))));
+
+    prog.functions.push_back(std::move(fEven));
+    prog.functions.push_back(std::move(fOdd));
+
+    const std::string lean = emitCppGeneratedLean(prog, "mutual.cpp", /*hasPre=*/true, /*hasCost=*/false);
+    expectContains(lean, "def compiledProg : C2Prop.CProg", "compiledProg header");
+    expectContains(lean, "name := \"is_even\"", "is_even entry");
+    expectContains(lean, "name := \"is_odd\"", "is_odd entry");
+    expectContains(lean, "(.call \"is_odd\"", "call to is_odd");
+    expectContains(lean, "(.call \"is_even\"", "call to is_even");
+    expectContains(lean, "is_evenPre", "precondition reference");
+    expectContains(lean, "is_evenSpec", "spec reference");
+    expectContains(lean, "C2Prop.ExecProgCall", "top-level call judgment");
+}
+
+void testC11Regression() {
+    auto addExpr = ExprAst::makeBinary(
+        ExprKind::Add, CTypeKind::U32,
+        ExprAst::makeVar("a", CTypeKind::U32),
+        ExprAst::makeLitU32(7));
+    assert(emitExprLean(*addExpr) == "(.add (.var \"a\") (.litU32 (7 : BitVec 32)))");
+}
+
+} // namespace
+
+int main() {
+    testCppExprCodegen();
+    testCppStmtCodegen();
+    testMultiFunctionEmit();
+    testC11Regression();
+    std::cout << "ALL C++20 CODEGEN UNIT TESTS PASSED (4/4 suites)\n";
+    return 0;
+}
