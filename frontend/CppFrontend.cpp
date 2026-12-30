@@ -5,8 +5,10 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <set>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
 #include <sys/wait.h>
 
 namespace c2prop {
@@ -48,9 +50,10 @@ CmdOutput runCmd(const std::string& cmd) {
     return res;
 }
 
-std::string getQualType(const JsonValue& node) {
-    if (!node.hasKey("type") || !node.at("type").isObject()) return "";
-    return node.at("type").getStringOr("qualType");
+std::string getQualType(const JsonValue& node, const std::string& key = "type") {
+    if (!node.hasKey(key) || !node.at(key).isObject()) return "";
+    const auto& type = node.at(key);
+    return type.getStringOr("desugaredQualType", type.getStringOr("qualType"));
 }
 
 std::string stripCvRef(std::string qt) {
@@ -94,43 +97,32 @@ bool parseScalarCppType(const std::string& raw, CTypeKind& out) {
 bool parseParamCppType(const std::string& raw, CTypeKind& out) {
     if (parseScalarCppType(raw, out)) return true;
     std::string qt = stripCvRef(raw);
-    if (qt == "int *" || qt == "const int *") { out = CTypeKind::ArrI32; return true; }
-    if (qt == "unsigned int *" || qt == "const unsigned int *") { out = CTypeKind::ArrU32; return true; }
-    if (qt == "long long *" || qt == "const long long *" || qt == "int64_t *" || qt == "const int64_t *") {
-        out = CTypeKind::ArrI64; return true;
+    constexpr std::string_view vectorPrefix = "std::vector<";
+    if (qt.starts_with(vectorPrefix) && qt.ends_with('>')) {
+        qt = qt.substr(vectorPrefix.size(), qt.size() - vectorPrefix.size() - 1);
+    } else if (qt.ends_with(" *")) {
+        qt.resize(qt.size() - 2);
+    } else {
+        return false;
     }
-    if (qt == "unsigned long long *" || qt == "const unsigned long long *" ||
-        qt == "uint64_t *" || qt == "const uint64_t *") {
-        out = CTypeKind::ArrU64; return true;
-    }
-    if (qt == "double *" || qt == "const double *") { out = CTypeKind::ArrF64; return true; }
 
-    // std::vector<T> (with optional allocator arg)
-    if (qt.find("vector<int>") != std::string::npos || qt.find("vector<int,") != std::string::npos ||
-        qt.find("vector<int32_t>") != std::string::npos) {
-        out = CTypeKind::ArrI32; return true;
+    CTypeKind elem;
+    if (qt == "bool" || !parseScalarCppType(qt, elem)) return false;
+    switch (elem) {
+        case CTypeKind::I32: out = CTypeKind::ArrI32; return true;
+        case CTypeKind::U32: out = CTypeKind::ArrU32; return true;
+        case CTypeKind::I64: out = CTypeKind::ArrI64; return true;
+        case CTypeKind::U64: out = CTypeKind::ArrU64; return true;
+        case CTypeKind::F64: out = CTypeKind::ArrF64; return true;
+        default: return false;
     }
-    if (qt.find("vector<unsigned int>") != std::string::npos || qt.find("vector<uint32_t>") != std::string::npos) {
-        out = CTypeKind::ArrU32; return true;
-    }
-    if (qt.find("vector<long long>") != std::string::npos || qt.find("vector<int64_t>") != std::string::npos) {
-        out = CTypeKind::ArrI64; return true;
-    }
-    if (qt.find("vector<unsigned long long>") != std::string::npos || qt.find("vector<uint64_t>") != std::string::npos) {
-        out = CTypeKind::ArrU64; return true;
-    }
-    if (qt.find("vector<double>") != std::string::npos) {
-        out = CTypeKind::ArrF64; return true;
-    }
-    return false;
 }
 
 bool parseRetCppType(const std::string& raw, CTypeKind& out) {
+    if (raw.find('&') != std::string::npos) return false;
     if (stripCvRef(raw) == "void") { out = CTypeKind::Void; return true; }
-    return parseParamCppType(raw, out);
+    return parseScalarCppType(raw, out);
 }
-
-
 
 CTypeKind elemTypeOf(CTypeKind t) {
     switch (t) {
@@ -147,6 +139,8 @@ const JsonValue& unwrapExpr(const JsonValue& node) {
     const JsonValue* cur = &node;
     while (cur->isObject()) {
         std::string kind = cur->getStringOr("kind");
+        if (kind == "ExprWithCleanups" && cur->getBoolOr("cleanupsHaveSideEffects"))
+            throw CppUnsupportedError("Unsupported C++ temporary cleanup");
         if ((kind == "ParenExpr" || kind == "ImplicitCastExpr" ||
              kind == "MaterializeTemporaryExpr" || kind == "ExprWithCleanups" ||
              kind == "CXXBindTemporaryExpr" || kind == "FullExpr") &&
@@ -156,7 +150,7 @@ const JsonValue& unwrapExpr(const JsonValue& node) {
             if (kind == "ImplicitCastExpr") {
                 std::string ck = cur->getStringOr("castKind");
                 if (ck == "NoOp" || ck == "LValueToRValue" || ck == "FunctionToPointerDecay" ||
-                    ck == "ArrayToPointerDecay" || ck == "DerivedToBase") {
+                    ck == "ArrayToPointerDecay") {
                     cur = &cur->at("inner").asArray()[0];
                     continue;
                 }
@@ -174,6 +168,8 @@ const JsonValue& stripAllWrappers(const JsonValue& node) {
     const JsonValue* cur = &node;
     while (cur->isObject()) {
         std::string kind = cur->getStringOr("kind");
+        if (kind == "ExprWithCleanups" && cur->getBoolOr("cleanupsHaveSideEffects"))
+            throw CppUnsupportedError("Unsupported C++ temporary cleanup");
         if ((kind == "ParenExpr" || kind == "ImplicitCastExpr" ||
              kind == "MaterializeTemporaryExpr" || kind == "ExprWithCleanups" ||
              kind == "CXXBindTemporaryExpr" || kind == "FullExpr") &&
@@ -202,8 +198,115 @@ std::string getCalleeName(const JsonValue& callExpr) {
     return "";
 }
 
-using Scope = std::map<std::string, CTypeKind>;
-using FuncSigMap = std::map<std::string, CTypeKind>;
+// Persist source names in the IR, but resolve declarations by Clang ID.
+// Local references reuse their target's slot, even when passed on to a call.
+struct Scope {
+    std::map<std::string, CTypeKind> types;
+    std::map<std::string, std::string> bindings;
+    std::set<std::string> pointers;
+
+    std::string resolve(const JsonValue& expr) const {
+        if (expr.getStringOr("kind") == "DeclRefExpr") {
+            const auto& id = expr.at("referencedDecl").getStringOr("id");
+            if (auto it = bindings.find(id); it != bindings.end()) return it->second;
+        }
+        throw CppUnsupportedError("Expected a named local or parameter");
+    }
+
+    std::string declare(const JsonValue& decl, CTypeKind type) {
+        auto name = decl.getStringOr("name");
+        if (name.empty()) throw CppUnsupportedError("Expected a named parameter or variable");
+        while (types.contains(name)) name += "'";
+        types.emplace(name, type);
+        bindings.emplace(decl.getStringOr("id"), name);
+        if (getQualType(decl).find('*') != std::string::npos) pointers.insert(name);
+        return name;
+    }
+};
+
+struct Signature {
+    CTypeKind result;
+    bool returnsBool;
+    std::vector<ParamAst> params;
+};
+
+struct Functions {
+    std::map<std::string, Signature> definitions;
+    std::map<std::string, std::string> previous;
+    std::set<std::string> userIds;
+    std::set<std::string> standardIds;
+    std::map<std::string, std::string> referencedTypes;
+
+    // A reference declaration can retain a typedef or "vector<int> &".
+    // Clang prints the desugared object type on its DeclRefExpr uses.
+    void collectTypes(const JsonValue& node) {
+        if (node.getStringOr("kind") == "DeclRefExpr" && node.hasKey("referencedDecl") &&
+            node.hasKey("type") && node.at("type").hasKey("desugaredQualType")) {
+            referencedTypes.emplace(node.at("referencedDecl").getStringOr("id"), getQualType(node));
+        }
+        if (node.hasKey("inner"))
+            for (const auto& child : node.at("inner").asArray()) collectTypes(child);
+    }
+
+    std::string declType(const JsonValue& decl) const {
+        auto type = getQualType(decl);
+        if (type.ends_with('&') && !type.ends_with("&&")) {
+            auto it = referencedTypes.find(decl.getStringOr("id"));
+            if (it != referencedTypes.end()) return it->second + " &";
+        }
+        return type;
+    }
+
+    // Specializations and using-declarations (notably std::abs) carry the
+    // identity of the selected overload. Never infer a builtin from spelling.
+    void collect(const JsonValue& node, bool inStd = false) {
+        const auto kind = node.getStringOr("kind");
+        if (kind == "NamespaceDecl") {
+            if (!inStd && node.getStringOr("name") != "std") return;
+            if (inStd && !node.getBoolOr("isInline")) return;
+            inStd = true;
+        } else if (kind == "FunctionDecl") {
+            const auto id = node.getStringOr("id");
+            if (node.hasKey("previousDecl")) previous[id] = node.getStringOr("previousDecl");
+            if (inStd && node.hasKey("loc") && node.at("loc").hasKey("includedFrom"))
+                standardIds.insert(id);
+            return;
+        } else if (kind == "UsingShadowDecl" && inStd && node.hasKey("target")) {
+            standardIds.insert(node.at("target").getStringOr("id"));
+            return;
+        } else if (kind != "TranslationUnitDecl" && kind != "LinkageSpecDecl" &&
+                   kind != "FunctionTemplateDecl" && kind != "ExportDecl") {
+            return;
+        }
+        if (node.hasKey("inner"))
+            for (const auto& child : node.at("inner").asArray()) collect(child, inStd);
+    }
+
+    bool isStandard(const JsonValue& call) const {
+        const auto& fn = stripAllWrappers(call.at("inner").asArray().at(0));
+        if (fn.getStringOr("kind") == "DeclRefExpr") {
+            const auto& decl = fn.at("referencedDecl");
+            const auto id = decl.getStringOr("id");
+            if (userIds.contains(id)) return false;
+            if (standardIds.contains(id)) return true;
+        }
+        throw CppUnsupportedError("Unresolved C++ function declaration: " + getCalleeName(call));
+    }
+};
+
+ParamAst parameter(const JsonValue& decl, const Functions& functions) {
+    ParamAst p;
+    p.name = decl.getStringOr("name");
+    const auto type = functions.declType(decl);
+    const bool pointer = type.find('*') != std::string::npos;
+    if (type.ends_with("&&") || (pointer && type.ends_with('&')) || !parseParamCppType(type, p.type))
+        throw CppUnsupportedError("Unsupported C++ parameter type: " + type);
+    if (type.ends_with('&') || pointer)
+        p.passing = type.starts_with("const ") ? Passing::ConstRef : Passing::MutRef;
+    p.isBool = stripCvRef(type) == "bool";
+    if (p.passing != Passing::Value) p.refType = stripCvRef(type);
+    return p;
+}
 
 // The vector operations in the IR refer to a named container, not a view
 // or a temporary returned by another call.
@@ -213,32 +316,52 @@ std::string vectorReceiver(const JsonValue& call, const Scope& scope) {
         member.at("inner").asArray().size() == 1) {
         const auto& object = stripAllWrappers(member.at("inner").asArray().front());
         if (object.getStringOr("kind") == "DeclRefExpr") {
-            const auto name = object.at("referencedDecl").getStringOr("name");
-            auto it = scope.find(name);
-            if (it != scope.end() && isArrayType(it->second)) return name;
+            const auto name = scope.resolve(object);
+            auto it = scope.types.find(name);
+            if (it != scope.types.end() && isArrayType(it->second) && !scope.pointers.contains(name)) return name;
         }
     }
     throw CppUnsupportedError("Expected a named vector for " + getCalleeName(call));
 }
 
-int64_t parseIntLiteralValue(const JsonValue& node) {
-    std::string vs = node.getStringOr("value");
-    if (vs.empty()) throw CppUnsupportedError("Empty integer literal");
-    return std::stoll(vs);
+std::unique_ptr<ExprAst> translateCppExpr(const JsonValue& rawNode, const Scope& scope,
+                                          const Functions& functions);
+
+std::vector<std::unique_ptr<ExprAst>> translateArgs(const JsonValue::Array& inner,
+        const Signature& fn, const Scope& scope, const Functions& functions) {
+    if (inner.size() != fn.params.size() + 1) throw CppUnsupportedError("C++ argument count mismatch");
+    std::vector<std::unique_ptr<ExprAst>> args;
+    for (size_t i = 0; i < fn.params.size(); ++i) {
+        auto arg = translateCppExpr(inner[i + 1], scope, functions);
+        const auto& param = fn.params[i];
+        if (param.passing != Passing::Value) {
+            const auto& actual = unwrapExpr(inner[i + 1]);
+            if (param.passing == Passing::ConstRef && actual.getStringOr("valueCategory") == "prvalue") {
+                // Unary plus and identity casts can lower to a variable. Preserve
+                // the fresh object for a temporary such as f(x, +x).
+                if (arg->kind == ExprKind::Var) arg = ExprAst::makeCast(param.type, std::move(arg));
+            } else if (arg->kind != ExprKind::Var) {
+                throw CppUnsupportedError("Reference argument must name a whole object: " + param.name);
+            }
+        }
+        if (arg->type != param.type) throw CppUnsupportedError("C++ argument type mismatch: " + param.name);
+        args.push_back(std::move(arg));
+    }
+    return args;
 }
 
 std::unique_ptr<ExprAst> translateCppExpr(const JsonValue& rawNode,
                                           const Scope& scope,
-                                          const FuncSigMap& funcRets) {
+                                          const Functions& functions) {
     const JsonValue& node = unwrapExpr(rawNode);
     std::string kind = node.getStringOr("kind");
 
     if (kind == "IntegerLiteral") {
         CTypeKind ty = CTypeKind::I32;
-        parseScalarCppType(getQualType(node), ty);
-        int64_t v = parseIntLiteralValue(node);
+        if (!parseScalarCppType(getQualType(node), ty)) throw CppUnsupportedError("Unsupported integer literal");
+        const auto v = std::stoull(node.getStringOr("value"));
         if (ty == CTypeKind::U32) return ExprAst::makeLitU32(static_cast<uint32_t>(v));
-        if (ty == CTypeKind::U64) return ExprAst::makeLitU64(static_cast<uint64_t>(v));
+        if (ty == CTypeKind::U64) return ExprAst::makeLitU64(v);
         if (ty == CTypeKind::I64) return ExprAst::makeLitI64(v);
         return ExprAst::makeLitI32(static_cast<int32_t>(v));
     }
@@ -260,9 +383,9 @@ std::unique_ptr<ExprAst> translateCppExpr(const JsonValue& rawNode,
     }
 
     if (kind == "DeclRefExpr") {
-        std::string name = node.at("referencedDecl").getStringOr("name");
-        auto it = scope.find(name);
-        if (it == scope.end()) {
+        std::string name = scope.resolve(node);
+        auto it = scope.types.find(name);
+        if (it == scope.types.end()) {
             throw CppUnsupportedError("Unknown variable in C++ expr: " + name);
         }
         return ExprAst::makeVar(name, it->second);
@@ -274,20 +397,23 @@ std::unique_ptr<ExprAst> translateCppExpr(const JsonValue& rawNode,
         if (inner.empty()) throw CppUnsupportedError("Empty cast expr");
         if (ck == "NoOp" || ck == "LValueToRValue" || ck == "FunctionToPointerDecay" ||
             ck == "ArrayToPointerDecay") {
-            return translateCppExpr(inner[0], scope, funcRets);
+            return translateCppExpr(inner[0], scope, functions);
         }
         CTypeKind toTy = CTypeKind::I32;
-        if (!parseScalarCppType(getQualType(node), toTy)) {
-            return translateCppExpr(inner[0], scope, funcRets);
+        if (!parseScalarCppType(getQualType(node), toTy))
+            throw CppUnsupportedError("Unsupported C++ conversion: " + getQualType(node));
+        auto op = translateCppExpr(inner[0], scope, functions);
+        if (ck == "IntegralToBoolean" || ck == "FloatingToBoolean") {
+            if (isArrayType(op->type)) throw CppUnsupportedError("Pointer conversion to bool");
+            return ExprAst::makeUnary(ExprKind::ToBool, std::move(op), CTypeKind::I32);
         }
-        auto op = translateCppExpr(inner[0], scope, funcRets);
         if (op->type == toTy) return op;
         return ExprAst::makeCast(toTy, std::move(op));
     }
 
     if (kind == "UnaryOperator") {
         std::string op = node.getStringOr("opcode");
-        auto operand = translateCppExpr(node.at("inner").asArray()[0], scope, funcRets);
+        auto operand = translateCppExpr(node.at("inner").asArray()[0], scope, functions);
         CTypeKind ty = operand->type;
         if (op == "-") return ExprAst::makeNeg(std::move(operand), ty);
         if (op == "+") return operand;
@@ -299,8 +425,8 @@ std::unique_ptr<ExprAst> translateCppExpr(const JsonValue& rawNode,
     if (kind == "BinaryOperator") {
         std::string op = node.getStringOr("opcode");
         const auto& inner = node.at("inner").asArray();
-        auto lhs = translateCppExpr(inner[0], scope, funcRets);
-        auto rhs = translateCppExpr(inner[1], scope, funcRets);
+        auto lhs = translateCppExpr(inner[0], scope, functions);
+        auto rhs = translateCppExpr(inner[1], scope, functions);
         CTypeKind ty = CTypeKind::I32;
         if (!parseScalarCppType(getQualType(node), ty)) ty = lhs->type;
 
@@ -327,9 +453,9 @@ std::unique_ptr<ExprAst> translateCppExpr(const JsonValue& rawNode,
 
     if (kind == "ConditionalOperator") {
         const auto& inner = node.at("inner").asArray();
-        auto c = translateCppExpr(inner[0], scope, funcRets);
-        auto t = translateCppExpr(inner[1], scope, funcRets);
-        auto f = translateCppExpr(inner[2], scope, funcRets);
+        auto c = translateCppExpr(inner[0], scope, functions);
+        auto t = translateCppExpr(inner[1], scope, functions);
+        auto f = translateCppExpr(inner[2], scope, functions);
         CTypeKind resTy = t->type;
         parseScalarCppType(getQualType(node), resTy);
         return ExprAst::makeCond(resTy, std::move(c), std::move(t), std::move(f));
@@ -338,12 +464,12 @@ std::unique_ptr<ExprAst> translateCppExpr(const JsonValue& rawNode,
     if (kind == "ArraySubscriptExpr") {
         const auto& inner = node.at("inner").asArray();
         const JsonValue& base = stripAllWrappers(inner[0]);
-        std::string arrName = base.at("referencedDecl").getStringOr("name");
-        auto it = scope.find(arrName);
-        if (it == scope.end() || !isArrayType(it->second)) {
+        std::string arrName = scope.resolve(base);
+        auto it = scope.types.find(arrName);
+        if (it == scope.types.end() || !isArrayType(it->second)) {
             throw CppUnsupportedError("Subscript on non-array variable: " + arrName);
         }
-        auto idx = translateCppExpr(inner[1], scope, funcRets);
+        auto idx = translateCppExpr(inner[1], scope, functions);
         return ExprAst::makeIndex(arrName, elemTypeOf(it->second), std::move(idx));
     }
 
@@ -353,12 +479,12 @@ std::unique_ptr<ExprAst> translateCppExpr(const JsonValue& rawNode,
         std::string opName = getCalleeName(node);
         if (opName == "operator[]" && inner.size() == 3) {
             const JsonValue& base = stripAllWrappers(inner[1]);
-            std::string arrName = base.at("referencedDecl").getStringOr("name");
-            auto it = scope.find(arrName);
-            if (it == scope.end() || !isArrayType(it->second)) {
+            std::string arrName = scope.resolve(base);
+            auto it = scope.types.find(arrName);
+            if (it == scope.types.end() || !isArrayType(it->second)) {
                 throw CppUnsupportedError("operator[] on non-vector: " + arrName);
             }
-            auto idx = translateCppExpr(inner[2], scope, funcRets);
+            auto idx = translateCppExpr(inner[2], scope, functions);
             return ExprAst::makeIndex(arrName, elemTypeOf(it->second), std::move(idx));
         }
         throw CppUnsupportedError("Unsupported C++ operator call: " + opName);
@@ -378,27 +504,27 @@ std::unique_ptr<ExprAst> translateCppExpr(const JsonValue& rawNode,
     if (kind == "CallExpr") {
         const auto& inner = node.at("inner").asArray();
         std::string fn = getCalleeName(node);
+        if (!functions.isStandard(node)) {
+            const auto& sig = functions.definitions.at(fn);
+            return ExprAst::makeCall(fn, sig.result, translateArgs(inner, sig, scope, functions));
+        }
         if ((fn == "min" || fn == "max") && inner.size() == 3) {
-            auto l = translateCppExpr(inner[1], scope, funcRets);
-            auto r = translateCppExpr(inner[2], scope, funcRets);
+            auto l = translateCppExpr(inner[1], scope, functions);
+            auto r = translateCppExpr(inner[2], scope, functions);
             CTypeKind ty = l->type;
+            if (ty != r->type || isArrayType(ty) || ty == CTypeKind::F64)
+                throw CppUnsupportedError("Expected matching integer arguments to std::" + fn);
             return (fn == "min") ? ExprAst::makeMin(ty, std::move(l), std::move(r))
                                  : ExprAst::makeMax(ty, std::move(l), std::move(r));
         }
         if (fn == "abs" && inner.size() == 2) {
-            auto op = translateCppExpr(inner[1], scope, funcRets);
+            auto op = translateCppExpr(inner[1], scope, functions);
             CTypeKind ty = op->type;
+            if (ty != CTypeKind::I32 && ty != CTypeKind::I64)
+                throw CppUnsupportedError("Expected a signed integer argument to std::abs");
             return ExprAst::makeAbs(ty, std::move(op));
         }
-        auto it = funcRets.find(fn);
-        if (it == funcRets.end() || it->second == CTypeKind::Void) {
-            throw CppUnsupportedError("Unsupported/unknown function call in expr: " + fn);
-        }
-        std::vector<std::unique_ptr<ExprAst>> args;
-        for (size_t i = 1; i < inner.size(); ++i) {
-            args.push_back(translateCppExpr(inner[i], scope, funcRets));
-        }
-        return ExprAst::makeCall(fn, it->second, std::move(args));
+        throw CppUnsupportedError("Unsupported standard function: " + fn);
     }
 
     throw CppUnsupportedError("Unsupported C++ expression kind: " + kind);
@@ -406,7 +532,7 @@ std::unique_ptr<ExprAst> translateCppExpr(const JsonValue& rawNode,
 
 std::unique_ptr<StmtAst> translateCppStmt(const JsonValue& node,
                                           Scope& scope,
-                                          const FuncSigMap& funcRets) {
+                                          const Functions& functions) {
     std::string kind = node.getStringOr("kind");
 
     // Clang wraps calls such as v.push_back(x + y) for the temporary argument.
@@ -416,7 +542,7 @@ std::unique_ptr<StmtAst> translateCppStmt(const JsonValue& node,
             !node.at("inner").isArray() || node.at("inner").asArray().size() != 1) {
             throw CppUnsupportedError("Unsupported C++ temporary cleanup");
         }
-        return translateCppStmt(node.at("inner").asArray().front(), scope, funcRets);
+        return translateCppStmt(node.at("inner").asArray().front(), scope, functions);
     }
 
     if (kind == "NullStmt") return StmtAst::makeSkip();
@@ -426,7 +552,7 @@ std::unique_ptr<StmtAst> translateCppStmt(const JsonValue& node,
         std::unique_ptr<StmtAst> acc = StmtAst::makeSkip();
         if (node.hasKey("inner") && node.at("inner").isArray()) {
             for (const auto& s : node.at("inner").asArray()) {
-                auto ts = translateCppStmt(s, innerScope, funcRets);
+                auto ts = translateCppStmt(s, innerScope, functions);
                 if (acc->kind == StmtKind::Skip) acc = std::move(ts);
                 else if (ts->kind != StmtKind::Skip) acc = StmtAst::makeSeq(std::move(acc), std::move(ts));
             }
@@ -439,15 +565,25 @@ std::unique_ptr<StmtAst> translateCppStmt(const JsonValue& node,
         if (node.hasKey("inner") && node.at("inner").isArray()) {
             for (const auto& d : node.at("inner").asArray()) {
                 if (d.getStringOr("kind") != "VarDecl") continue;
-                std::string name = d.getStringOr("name");
+                const auto rawType = functions.declType(d);
+                if (d.getStringOr("storageClass") == "static" || rawType.ends_with("&&") ||
+                    rawType.find('*') != std::string::npos)
+                    throw CppUnsupportedError("Unsupported C++ local storage: " + rawType);
                 CTypeKind ty = CTypeKind::I32;
-                if (!parseParamCppType(getQualType(d), ty)) {
+                if (!parseParamCppType(rawType, ty)) {
                     throw CppUnsupportedError("Unsupported C++ local variable type: " + getQualType(d));
                 }
-                scope[name] = ty;
+                if (rawType.ends_with('&')) {
+                    const auto& target = unwrapExpr(d.at("inner").asArray().at(0));
+                    if (target.getStringOr("valueCategory") != "prvalue") {
+                        scope.bindings.emplace(d.getStringOr("id"), scope.resolve(target));
+                        continue;
+                    }
+                }
+                const auto name = scope.declare(d, ty);
                 std::unique_ptr<ExprAst> init;
                 if (d.hasKey("inner") && d.at("inner").isArray() && !d.at("inner").asArray().empty()) {
-                    init = translateCppExpr(d.at("inner").asArray()[0], scope, funcRets);
+                    init = translateCppExpr(d.at("inner").asArray()[0], scope, functions);
                 }
                 auto ds = StmtAst::makeDecl(ty, name, std::move(init));
                 if (acc->kind == StmtKind::Skip) acc = std::move(ds);
@@ -461,7 +597,7 @@ std::unique_ptr<StmtAst> translateCppStmt(const JsonValue& node,
         if (!node.hasKey("inner") || !node.at("inner").isArray() || node.at("inner").asArray().empty()) {
             return StmtAst::makeReturnVoid();
         }
-        return StmtAst::makeReturn(translateCppExpr(node.at("inner").asArray()[0], scope, funcRets));
+        return StmtAst::makeReturn(translateCppExpr(node.at("inner").asArray()[0], scope, functions));
     }
 
     if (kind == "BreakStmt") return StmtAst::makeBreak();
@@ -469,30 +605,30 @@ std::unique_ptr<StmtAst> translateCppStmt(const JsonValue& node,
 
     if (kind == "IfStmt") {
         const auto& inner = node.at("inner").asArray();
-        auto cond = translateCppExpr(inner[0], scope, funcRets);
+        auto cond = translateCppExpr(inner[0], scope, functions);
         Scope thenScope = scope;
-        auto thenB = translateCppStmt(inner[1], thenScope, funcRets);
+        auto thenB = translateCppStmt(inner[1], thenScope, functions);
         std::unique_ptr<StmtAst> elseB = StmtAst::makeSkip();
         if (inner.size() >= 3 && inner[2].isObject()) {
             Scope elseScope = scope;
-            elseB = translateCppStmt(inner[2], elseScope, funcRets);
+            elseB = translateCppStmt(inner[2], elseScope, functions);
         }
         return StmtAst::makeIf(std::move(cond), std::move(thenB), std::move(elseB));
     }
 
     if (kind == "WhileStmt") {
         const auto& inner = node.at("inner").asArray();
-        auto cond = translateCppExpr(inner[0], scope, funcRets);
+        auto cond = translateCppExpr(inner[0], scope, functions);
         Scope bodyScope = scope;
-        auto body = translateCppStmt(inner[1], bodyScope, funcRets);
+        auto body = translateCppStmt(inner[1], bodyScope, functions);
         return StmtAst::makeWhile(std::move(cond), std::move(body));
     }
 
     if (kind == "DoStmt") {
         const auto& inner = node.at("inner").asArray();
         Scope bodyScope = scope;
-        auto body = translateCppStmt(inner[0], bodyScope, funcRets);
-        auto cond = translateCppExpr(inner[1], scope, funcRets);
+        auto body = translateCppStmt(inner[0], bodyScope, functions);
+        auto cond = translateCppExpr(inner[1], scope, functions);
         return StmtAst::makeDoWhile(std::move(body), std::move(cond));
     }
 
@@ -501,21 +637,21 @@ std::unique_ptr<StmtAst> translateCppStmt(const JsonValue& node,
         Scope loopScope = scope;
         std::unique_ptr<StmtAst> init = StmtAst::makeSkip();
         if (inner.size() > 0 && inner[0].isObject()) {
-            init = translateCppStmt(inner[0], loopScope, funcRets);
+            init = translateCppStmt(inner[0], loopScope, functions);
         }
         // Clang AST ForStmt inner layout: [init, condVar, cond, inc, body]
         std::unique_ptr<ExprAst> cond = ExprAst::makeLitI32(1);
         if (inner.size() > 2 && inner[2].isObject()) {
-            cond = translateCppExpr(inner[2], loopScope, funcRets);
+            cond = translateCppExpr(inner[2], loopScope, functions);
         }
         std::unique_ptr<StmtAst> step = StmtAst::makeSkip();
         if (inner.size() > 3 && inner[3].isObject()) {
-            step = translateCppStmt(inner[3], loopScope, funcRets);
+            step = translateCppStmt(inner[3], loopScope, functions);
         }
         std::unique_ptr<StmtAst> body = StmtAst::makeSkip();
         if (inner.size() > 4 && inner[4].isObject()) {
             Scope bScope = loopScope;
-            body = translateCppStmt(inner[4], bScope, funcRets);
+            body = translateCppStmt(inner[4], bScope, functions);
         }
         auto loop = StmtAst::makeForLoop(std::move(cond), std::move(body), std::move(step));
         if (init->kind == StmtKind::Skip) return loop;
@@ -527,26 +663,27 @@ std::unique_ptr<StmtAst> translateCppStmt(const JsonValue& node,
         std::string op = node.getStringOr("opcode");
         const auto& inner = node.at("inner").asArray();
         const JsonValue& lhs = stripAllWrappers(inner[0]);
-        auto rhs = translateCppExpr(inner[1], scope, funcRets);
+        auto rhs = translateCppExpr(inner[1], scope, functions);
 
         if (op == "=") {
             if (lhs.getStringOr("kind") == "ArraySubscriptExpr") {
                 const auto& li = lhs.at("inner").asArray();
-                std::string arrName = stripAllWrappers(li[0]).at("referencedDecl").getStringOr("name");
-                auto idx = translateCppExpr(li[1], scope, funcRets);
+                std::string arrName = scope.resolve(stripAllWrappers(li[0]));
+                auto idx = translateCppExpr(li[1], scope, functions);
                 return StmtAst::makeArrayAssign(arrName, std::move(idx), std::move(rhs));
             }
             if (lhs.getStringOr("kind") == "CXXOperatorCallExpr" && getCalleeName(lhs) == "operator[]") {
                 const auto& li = lhs.at("inner").asArray();
-                std::string arrName = stripAllWrappers(li[1]).at("referencedDecl").getStringOr("name");
-                auto idx = translateCppExpr(li[2], scope, funcRets);
+                std::string arrName = scope.resolve(stripAllWrappers(li[1]));
+                auto idx = translateCppExpr(li[2], scope, functions);
                 return StmtAst::makeArrayAssign(arrName, std::move(idx), std::move(rhs));
             }
-            std::string name = lhs.at("referencedDecl").getStringOr("name");
+            std::string name = scope.resolve(lhs);
+            if (scope.pointers.contains(name)) throw CppUnsupportedError("Pointer rebinding");
             return StmtAst::makeAssign(name, std::move(rhs));
         }
 
-        // Compound assignment: x += rhs  -->  x = x + rhs
+        // Compute in Clang's promoted type, then convert back to the destination.
         ExprKind ek = ExprKind::Add;
         if (op == "+=") ek = ExprKind::Add;
         else if (op == "-=") ek = ExprKind::Sub;
@@ -561,9 +698,20 @@ std::unique_ptr<StmtAst> translateCppStmt(const JsonValue& node,
         else throw CppUnsupportedError("Unsupported compound assignment: " + op);
 
         if (lhs.getStringOr("kind") == "DeclRefExpr") {
-            std::string name = lhs.at("referencedDecl").getStringOr("name");
-            CTypeKind ty = scope.at(name);
-            return StmtAst::makeAssign(name, ExprAst::makeBinary(ek, ty, ExprAst::makeVar(name, ty), std::move(rhs)));
+            std::string name = scope.resolve(lhs);
+            const CTypeKind ty = scope.types.at(name);
+            CTypeKind promoted, result;
+            if (isArrayType(ty) || !parseScalarCppType(getQualType(node, "computeLHSType"), promoted) ||
+                !parseScalarCppType(getQualType(node, "computeResultType"), result))
+                throw CppUnsupportedError("Unsupported compound assignment type: " + getQualType(lhs));
+            auto left = ExprAst::makeVar(name, ty);
+            if (promoted != ty) left = ExprAst::makeCast(promoted, std::move(left));
+            auto value = ExprAst::makeBinary(ek, result, std::move(left), std::move(rhs));
+            if (stripCvRef(getQualType(lhs)) == "bool")
+                value = ExprAst::makeUnary(ExprKind::ToBool, std::move(value), CTypeKind::I32);
+            else if (result != ty)
+                value = ExprAst::makeCast(ty, std::move(value));
+            return StmtAst::makeAssign(name, std::move(value));
         }
         throw CppUnsupportedError("Unsupported compound assignment target");
     }
@@ -573,8 +721,9 @@ std::unique_ptr<StmtAst> translateCppStmt(const JsonValue& node,
         std::string op = node.getStringOr("opcode");
         if (op == "++" || op == "--") {
             const JsonValue& target = stripAllWrappers(node.at("inner").asArray()[0]);
-            std::string name = target.at("referencedDecl").getStringOr("name");
-            CTypeKind ty = scope.at(name);
+            std::string name = scope.resolve(target);
+            CTypeKind ty = scope.types.at(name);
+            if (isArrayType(ty)) throw CppUnsupportedError("Pointer arithmetic");
             ExprKind ek = (op == "++") ? ExprKind::Add : ExprKind::Sub;
             auto one = (ty == CTypeKind::U32) ? ExprAst::makeLitU32(1)
                      : (ty == CTypeKind::U64) ? ExprAst::makeLitU64(1)
@@ -590,7 +739,7 @@ std::unique_ptr<StmtAst> translateCppStmt(const JsonValue& node,
         const auto& inner = node.at("inner").asArray();
         std::string method = getCalleeName(node);
         if (method == "push_back" && inner.size() == 2) {
-            return StmtAst::makeVecPush(vectorReceiver(node, scope), translateCppExpr(inner[1], scope, funcRets));
+            return StmtAst::makeVecPush(vectorReceiver(node, scope), translateCppExpr(inner[1], scope, functions));
         }
         if (method == "pop_back" && inner.size() == 1) {
             return StmtAst::makeVecPop(vectorReceiver(node, scope));
@@ -602,23 +751,26 @@ std::unique_ptr<StmtAst> translateCppStmt(const JsonValue& node,
     if (kind == "CallExpr") {
         const auto& inner = node.at("inner").asArray();
         std::string fn = getCalleeName(node);
+        if (!functions.isStandard(node))
+            return StmtAst::makeCallVoid(fn, translateArgs(inner, functions.definitions.at(fn), scope, functions));
         if (fn == "swap" && inner.size() == 3) {
             const JsonValue& a = stripAllWrappers(inner[1]);
             const JsonValue& b = stripAllWrappers(inner[2]);
             if (a.getStringOr("kind") == "DeclRefExpr" && b.getStringOr("kind") == "DeclRefExpr") {
-                return StmtAst::makeSwapVar(a.at("referencedDecl").getStringOr("name"),
-                                            b.at("referencedDecl").getStringOr("name"));
+                if (scope.pointers.contains(scope.resolve(a)) || scope.pointers.contains(scope.resolve(b)))
+                    throw CppUnsupportedError("Pointer swap");
+                return StmtAst::makeSwapVar(scope.resolve(a), scope.resolve(b));
             }
             if ((a.getStringOr("kind") == "ArraySubscriptExpr" || a.getStringOr("kind") == "CXXOperatorCallExpr") &&
                 (b.getStringOr("kind") == "ArraySubscriptExpr" || b.getStringOr("kind") == "CXXOperatorCallExpr")) {
                 auto getBaseAndIdx = [&](const JsonValue& e) -> std::pair<std::string, std::unique_ptr<ExprAst>> {
                     const auto& ei = e.at("inner").asArray();
                     if (e.getStringOr("kind") == "ArraySubscriptExpr") {
-                        return {stripAllWrappers(ei[0]).at("referencedDecl").getStringOr("name"),
-                                translateCppExpr(ei[1], scope, funcRets)};
+                        return {scope.resolve(stripAllWrappers(ei[0])),
+                                translateCppExpr(ei[1], scope, functions)};
                     }
-                    return {stripAllWrappers(ei[1]).at("referencedDecl").getStringOr("name"),
-                            translateCppExpr(ei[2], scope, funcRets)};
+                    return {scope.resolve(stripAllWrappers(ei[1])),
+                            translateCppExpr(ei[2], scope, functions)};
                 };
                 auto [ba, ia] = getBaseAndIdx(a);
                 auto [bb, ib] = getBaseAndIdx(b);
@@ -641,18 +793,51 @@ std::unique_ptr<StmtAst> translateCppStmt(const JsonValue& node,
                 return StmtAst::makeVecReverse(arrName);
             }
         }
-        auto it = funcRets.find(fn);
-        if (it != funcRets.end() && it->second == CTypeKind::Void) {
-            std::vector<std::unique_ptr<ExprAst>> args;
-            for (size_t i = 1; i < inner.size(); ++i) {
-                args.push_back(translateCppExpr(inner[i], scope, funcRets));
-            }
-            return StmtAst::makeCallVoid(fn, std::move(args));
-        }
         throw CppUnsupportedError("Unsupported C++ call statement: " + fn);
     }
 
     throw CppUnsupportedError("Unsupported C++ statement kind: " + kind);
+}
+
+// C++17 sequences short-circuit tests, ?:, shifts and assignment. Elsewhere
+// reject competing reads/writes rather than choose one observable order.
+struct Effects {
+    bool reads = false;
+    bool writes = false;
+
+    void merge(Effects other, bool sequenced) {
+        if (!sequenced && ((writes && other.reads) || (reads && other.writes)))
+            throw CppUnsupportedError("Order-sensitive C++ operands: separate the calls into statements");
+        reads |= other.reads;
+        writes |= other.writes;
+    }
+};
+
+Effects checkEffects(const ExprAst& expr, const Functions& functions) {
+    Effects effects{!expr.varName.empty(), false};
+    if (expr.condExpr) effects.merge(checkEffects(*expr.condExpr, functions), true);
+    if (expr.lhs) effects.merge(checkEffects(*expr.lhs, functions), true);
+    if (expr.rhs) {
+        const bool sequenced = expr.kind == ExprKind::Cond || expr.kind == ExprKind::Land ||
+            expr.kind == ExprKind::Lor || expr.kind == ExprKind::Shl || expr.kind == ExprKind::Shr;
+        effects.merge(checkEffects(*expr.rhs, functions), sequenced);
+    }
+    for (const auto& arg : expr.args) effects.merge(checkEffects(*arg, functions), false);
+    if (expr.kind == ExprKind::Call) {
+        for (const auto& p : functions.definitions.at(expr.callName).params) {
+            if (p.passing == Passing::MutRef) effects.writes = true;
+        }
+    }
+    return effects;
+}
+
+void checkEffects(const StmtAst& stmt, const Functions& functions) {
+    Effects operands;
+    if (stmt.expr) operands = checkEffects(*stmt.expr, functions);
+    if (stmt.rhsExpr) operands.merge(checkEffects(*stmt.rhsExpr, functions), stmt.kind != StmtKind::SwapElem);
+    for (const auto& arg : stmt.args) operands.merge(checkEffects(*arg, functions), false);
+    if (stmt.first) checkEffects(*stmt.first, functions);
+    if (stmt.second) checkEffects(*stmt.second, functions);
 }
 
 std::string extractFuncRetType(const std::string& fnQualType) {
@@ -693,7 +878,8 @@ CppFrontendResult parseCppSourceWithClang(const std::string& sourcePath,
 
     // Collect user-defined FunctionDecls (skip system header functions)
     std::vector<const JsonValue*> funcDecls;
-    FuncSigMap funcRets;
+    Functions functions;
+    functions.collect(root);
 
     auto isFromSource = [&](const JsonValue& decl) -> bool {
         if (!decl.hasKey("loc") || !decl.at("loc").isObject()) return false;
@@ -714,12 +900,22 @@ CppFrontendResult parseCppSourceWithClang(const std::string& sourcePath,
                 if (ch.getStringOr("kind") == "CompoundStmt") { hasBody = true; break; }
             }
             if (!hasBody) continue;
+            functions.collectTypes(d);
             std::string name = d.getStringOr("name");
             CTypeKind retTy = CTypeKind::Void;
             if (!parseRetCppType(extractFuncRetType(getQualType(d)), retTy)) {
                 throw CppUnsupportedError("Unsupported C++ return type in " + name + ": " + getQualType(d));
             }
-            if (!funcRets.emplace(name, retTy).second) {
+            Signature sig{retTy, stripCvRef(extractFuncRetType(getQualType(d))) == "bool", {}};
+            for (const auto& ch : d.at("inner").asArray())
+                if (ch.getStringOr("kind") == "ParmVarDecl") sig.params.push_back(parameter(ch, functions));
+            auto id = d.getStringOr("id");
+            while (!id.empty() && functions.userIds.insert(id).second) {
+                const auto prev = functions.previous.find(id);
+                if (prev == functions.previous.end()) break;
+                id = prev->second;
+            }
+            if (!functions.definitions.emplace(name, std::move(sig)).second) {
                 throw CppUnsupportedError("Overloaded C++ function: " + name);
             }
             funcDecls.push_back(&d);
@@ -734,27 +930,26 @@ CppFrontendResult parseCppSourceWithClang(const std::string& sourcePath,
             const JsonValue& d = *dp;
             FunctionAst fn;
             fn.name = d.getStringOr("name");
-            fn.retType = funcRets.at(fn.name);
+            const auto& sig = functions.definitions.at(fn.name);
+            fn.retType = sig.result;
+            fn.returnsBool = sig.returnsBool;
+            fn.params = sig.params;
             fn.target = target;
 
             Scope scope;
+            size_t paramIndex = 0;
             const JsonValue* bodyNode = nullptr;
             for (const auto& ch : d.at("inner").asArray()) {
                 std::string ck = ch.getStringOr("kind");
                 if (ck == "ParmVarDecl") {
-                    ParamAst p;
-                    p.name = ch.getStringOr("name");
-                    if (!parseParamCppType(getQualType(ch), p.type)) {
-                        throw CppUnsupportedError("Unsupported C++ param type in " + fn.name + ": " + getQualType(ch));
-                    }
-                    scope[p.name] = p.type;
-                    fn.params.push_back(std::move(p));
+                    scope.declare(ch, sig.params.at(paramIndex++).type);
                 } else if (ck == "CompoundStmt") {
                     bodyNode = &ch;
                 }
             }
             if (!bodyNode) continue;
-            fn.body = translateCppStmt(*bodyNode, scope, funcRets);
+            fn.body = translateCppStmt(*bodyNode, scope, functions);
+            checkEffects(*fn.body, functions);
             res.program.functions.push_back(std::move(fn));
         }
 

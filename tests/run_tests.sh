@@ -153,6 +153,78 @@ int first(std::vector<int>& a) {
 EOF
 assert_prepare_error "partial reverse" 3 "$TMP_TEST/partial_reverse.cpp" --spec "$CPP_SPEC"
 
+echo ""
+echo "=== Case: C++17 object identity and conversions ==="
+clang++ -std=c++17 -Wall -Wextra -Wpedantic -Werror \
+  "$REPO_ROOT/tests/test_cpp_runtime.cpp" \
+  "$BENCH/cpp_ref_alias/alias.cpp" "$BENCH/cpp_ref_temp/temp.cpp" "$BENCH/cpp_ref_pair/pair.cpp" \
+  "$BENCH/cpp_continue/loop.cpp" "$BENCH/cpp_vec_append/append.cpp" \
+  "$BENCH/cpp_vec_ops/vec_ops.cpp" "$BENCH/cpp_vec_reverse_abs/vec_reverse_abs.cpp" \
+  -o "$TMP_TEST/cpp_runtime"
+rc=0
+"$TMP_TEST/cpp_runtime" || rc=$?
+assert_eq "native C++17 postconditions" "$rc" "0"
+
+cat > "$TMP_TEST/typed.cpp" <<'EOF'
+#include <vector>
+using namespace std;
+int min(int x, int y) { return x + y; }
+void swap(int& x, int& y) { x = y; }
+bool truth(double x) { return x; }
+bool check(bool flag, int x, vector<int>& a) {
+    int y = 1;
+    swap(x, y);
+    flag |= x;
+    a[0] = min(x, y);
+    return flag && truth(1.0) && a.size();
+}
+EOF
+"$C2PROP" prepare "$TMP_TEST/typed.cpp" --entry check --spec "$CPP_SPEC" --out "$CPP_BUNDLE" >/dev/null
+generated="$CPP_BUNDLE/Generated.lean"
+assert_eq "boolean inputs" "$(grep -Fc '(flag : Bool)' "$generated")" "1"
+assert_eq "compound boolean conversion" "$(grep -Fc '(.toBool (.bin .bitOr (.var "flag") (.var "x")))' "$generated")" "1"
+assert_eq "boolean result" "$(grep -Fc "out' = C2Prop.boolToI32 (checkSpec" "$generated")" "1"
+assert_eq "floating conversion to bool" "$(grep -Fc '(.toBool (.var "x"))' "$generated")" "1"
+assert_eq "size_t conversion to bool" "$(grep -Fc '(.toBool (.vecSize "a"))' "$generated")" "1"
+assert_eq "custom min" "$(grep -Fc '(.call "min"' "$generated")" "1"
+assert_eq "custom swap" "$(grep -Fc '(.callVoid "swap"' "$generated")" "1"
+
+cat > "$TMP_TEST/unknown_function.cpp" <<'EOF'
+namespace local { int max(int a, int b) { return a + b; } }
+int f(int x) { return local::max(x, 2); }
+EOF
+assert_prepare_error "unresolved namespaced max" 3 "$TMP_TEST/unknown_function.cpp" --spec "$CPP_SPEC"
+
+cat > "$TMP_TEST/float_abs.cpp" <<'EOF'
+#include <cstdlib>
+double magnitude(double x) { return std::abs(x); }
+EOF
+assert_prepare_error "floating abs kept separate from integer abs" 3 "$TMP_TEST/float_abs.cpp" --spec "$CPP_SPEC"
+
+cat > "$TMP_TEST/bad_ref.cpp" <<'EOF'
+void bump(int& x) { x++; }
+int f(int* a) { bump(a[0]); return a[0]; }
+EOF
+assert_prepare_error "element reference requires a modeled lifetime" 3 "$TMP_TEST/bad_ref.cpp" --spec "$CPP_SPEC"
+
+cat > "$TMP_TEST/unsequenced.cpp" <<'EOF'
+int bump(int& x) { ++x; return x; }
+int f(int x) { return bump(x) + x; }
+EOF
+assert_prepare_error "order-sensitive expression" 3 "$TMP_TEST/unsequenced.cpp" --spec "$CPP_SPEC"
+
+cat > "$TMP_TEST/ref_result.cpp" <<'EOF'
+int& identity(int& x) { return x; }
+EOF
+assert_prepare_error "reference return" 3 "$TMP_TEST/ref_result.cpp" --spec "$CPP_SPEC"
+
+append="$BENCH/cpp_vec_append"
+"$C2PROP" prepare "$append/append.cpp" --spec "$append/Spec.lean" --out "$CPP_BUNDLE" >/dev/null
+assert_eq "postcondition recorded" "$(jq -r .has_postcondition "$CPP_BUNDLE/manifest.json")" "true"
+assert_eq "postcondition in obligation" "$(grep -Fc "append_sizePost a frame'.snapshot" "$generated")" "1"
+assert_eq "size_t result" "$(grep -Fc "out'.toBitVec64.toNat = append_sizeSpec" "$generated")" "1"
+assert_eq "64-bit semantics covered" "$(jq -r '.semantic_lib_hashes | has("C2Prop/Int64.lean")' "$CPP_BUNDLE/manifest.json")" "true"
+
 # Integrity & soundness adversarial tests
 echo ""
 echo "=== Case: Reject sorry / custom axiom / tampered Generated.lean ==="

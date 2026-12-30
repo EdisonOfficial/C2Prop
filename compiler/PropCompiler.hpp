@@ -46,7 +46,7 @@ std::string emitProgStmtLean(const StmtAst& stmt);
 
 std::string emitCppGeneratedLean(const ProgramAst& prog,
                                  const std::string& sourceBasename,
-                                 bool hasPre);
+                                 bool hasPre, bool hasPost = false);
 
 CompileResult prepareCppBundle(const ProgramAst& prog,
                                const std::string& sourcePath,

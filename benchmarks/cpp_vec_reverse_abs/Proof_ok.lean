@@ -26,23 +26,23 @@ theorem verified : C2Prop.Generated.obligation := by
     simp [aPop, aRev, List.getElem_reverse]
     congr 1; omega
   have hRevStmt : ExecProgStmt C2Prop.Generated.compiledProg
-      [("a", .arrI32 a)]
+      ⟨[("a", .arrI32 a)], []⟩
       (.vecReverse "a")
-      (.normal [("a", .arrI32 aRev)]) _ :=
+      (.normal ⟨[("a", .arrI32 aRev)], []⟩) _ :=
     ExecProgStmt.vecReverse
       (arrVal := .arrI32 a)
       (arrVal' := .arrI32 aRev)
-      (hArr := by simp [Env.lookup])
+      (hArr := by rfl)
       (hRev := by simp [valVecReverse, aRev])
-      (hUpd := by simp [Env.update, Val.type]; rfl)
+      (hUpd := rfl)
   have hPopStmt : ExecProgStmt C2Prop.Generated.compiledProg
-      [("a", .arrI32 aRev)]
+      ⟨[("a", .arrI32 aRev)], []⟩
       (.vecPop "a")
-      (.normal [("a", .arrI32 aPop)]) _ :=
+      (.normal ⟨[("a", .arrI32 aPop)], []⟩) _ :=
     ExecProgStmt.vecPop
       (arrVal := .arrI32 aRev)
       (arrVal' := .arrI32 aPop)
-      (hArr := by simp [Env.lookup])
+      (hArr := by rfl)
       (hPop := by
         cases hEq : aRev with
         | nil =>
@@ -50,7 +50,7 @@ theorem verified : C2Prop.Generated.obligation := by
           omega
         | cons x xs =>
           simp [valVecPop, aPop, hEq])
-      (hUpd := by simp [Env.update, Val.type]; rfl)
+      (hUpd := rfl)
   let last : I32 := a[a.length - 1]'(by omega)
   have hLastBnd : -1000000 ≤ last.toInt ∧ last.toInt ≤ 1000000 := ⟨hLastLo, hLastHi⟩
   let head : I32 := if last.toInt < 0 then BitVec.ofInt 32 (-last.toInt) else last
@@ -66,12 +66,13 @@ theorem verified : C2Prop.Generated.obligation := by
       exact C2Prop.Proof.ofInt_toInt_eq (-last.toInt) (by omega) (by omega)
     · simp [head, hNeg]
   have hDeclHead : ExecProgStmt C2Prop.Generated.compiledProg
-      [("a", .arrI32 aPop)]
-      (.decl .i32 "head" (some (.absOp (.index "a" (.litI32 (BitVec.ofInt 32 0))))))
-      (.normal [("head", .i32 head), ("a", .arrI32 aPop)]) _ :=
+      ⟨[("a", .arrI32 aPop)], []⟩
+      (.decl .i32 "head" (some (.absOp (.index "a" (.cast .u64 (.litI32 (BitVec.ofInt 32 0)))))))
+      (.normal ⟨[("head", .i32 head), ("a", .arrI32 aPop)], []⟩) _ :=
     ExecProgStmt.declSome
       (EvalProgExpr.absOp
-        (EvalProgExpr.index (arrVal := .arrI32 aPop) (by simp [Env.lookup]) EvalProgExpr.litI32
+        (EvalProgExpr.index (arrVal := .arrI32 aPop)
+          (EvalProgExpr.cast (v' := .u64 0) EvalProgExpr.litI32 rfl) rfl
           (by simp [arrayGetChecked, hPopLen, show 0 < a.length - 1 by omega, hPop0, last]))
         hAbs)
       rfl
@@ -87,20 +88,22 @@ theorem verified : C2Prop.Generated.obligation := by
       rw [hHeadInt, hSzInt]; split <;> omega
     simp [evalProgBinOp, evalBinOpAll, i32AddChecked, hRng, sumVal]
   have hRet : ExecProgStmt C2Prop.Generated.compiledProg
-      [("head", .i32 head), ("a", .arrI32 aPop)]
-      (.ret (.bin .add (.var "head") (.vecSize "a")))
-      (.returned (.i32 sumVal)) _ :=
+      ⟨[("head", .i32 head), ("a", .arrI32 aPop)], []⟩
+      (.ret (.bin .add (.var "head") (.cast .i32 (.vecSize "a"))))
+      (.returned (.i32 sumVal) ⟨[("head", .i32 head), ("a", .arrI32 aPop)], []⟩) _ :=
     ExecProgStmt.ret
       (EvalProgExpr.bin
-        (EvalProgExpr.var (by simp [Env.lookup]))
-        (EvalProgExpr.vecSize (arrVal := .arrI32 aPop) (by simp [Env.lookup]) (by simp [valVecLen]))
+        (EvalProgExpr.var rfl)
+        (EvalProgExpr.cast
+          (EvalProgExpr.vecSize (n := aPop.length) (arrVal := .arrI32 aPop) rfl rfl)
+          (by simp [evalProgCast, BitVec.truncate, sz]))
         hAdd)
-  refine ⟨.i32 sumVal, _,
+  refine ⟨.i32 sumVal, _, _,
     ExecProgCall.call rfl rfl
       (ExecProgStmt.seqNormal
         (ExecProgStmt.seqNormal (ExecProgStmt.seqNormal hRevStmt hPopStmt) hDeclHead)
         hRet)
-      rfl, ?_⟩
+      rfl, ?_, rfl⟩
   change sumVal.toInt = vec_reverse_absSpec a
   simp only [sumVal, vec_reverse_absSpec, hLen2, ↓reduceDIte]
   rw [C2Prop.Proof.ofInt_toInt_eq _ (by rw [hHeadInt, hSzInt]; split <;> omega)

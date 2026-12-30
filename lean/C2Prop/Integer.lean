@@ -212,7 +212,7 @@ def arrayGetChecked (arr : Val) (idx : Val) : Except ExecError Val :=
           if h : 0 ≤ ix ∧ ix.toNat < xs.length then .ok (.f64 xs[ix.toNat])
           else .error (.outOfBounds ix xs.length)
       | other => .error (.typeMismatch .arrI32 other.type)
-  | .u32 i =>
+  | .u32 i | .u64 i =>
       let ix := i.toNat
       match arr with
       | .arrI32 xs =>
@@ -274,7 +274,7 @@ def arraySetChecked (arr : Val) (idx : Val) (elem : Val) : Except ExecError Val 
           if 0 ≤ ix ∧ ix.toNat < xs.length then .ok (.arrF64 (xs.set ix.toNat v))
           else .error (.outOfBounds ix xs.length)
       | a, b => .error (.typeMismatch a.type b.type)
-  | .u32 i =>
+  | .u32 i | .u64 i =>
       let ix := i.toNat
       match arr, elem with
       | .arrI32 xs, .i32 v =>

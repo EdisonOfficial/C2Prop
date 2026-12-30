@@ -51,14 +51,18 @@ void testCppExprCodegen() {
     assert(emitProgExprLean(*absExpr) == "(.absOp (.var \"x\"))");
 
     auto sizeExpr = ExprAst::makeVecSize("v");
+    assert(sizeExpr->type == CTypeKind::U64);
     assert(emitProgExprLean(*sizeExpr) == "(.vecSize \"v\")");
+    auto truth = ExprAst::makeUnary(ExprKind::ToBool, std::move(sizeExpr), CTypeKind::I32);
+    assert(emitProgExprLean(*truth) == "(.toBool (.vecSize \"v\"))");
 
     // C11 emitExprLean must strictly reject C++17 AST nodes rather than silently dropping them.
     expectThrows([&]() { (void)emitExprLean(*callExpr); }, "emitExprLean rejects Call");
     expectThrows([&]() { (void)emitExprLean(*minExpr); }, "emitExprLean rejects MinOp");
     expectThrows([&]() { (void)emitExprLean(*maxExpr); }, "emitExprLean rejects MaxOp");
     expectThrows([&]() { (void)emitExprLean(*absExpr); }, "emitExprLean rejects AbsOp");
-    expectThrows([&]() { (void)emitExprLean(*sizeExpr); }, "emitExprLean rejects VecSize");
+    expectThrows([&]() { (void)emitExprLean(*truth->lhs); }, "emitExprLean rejects VecSize");
+    expectThrows([&]() { (void)emitExprLean(*truth); }, "emitExprLean rejects ToBool");
 }
 
 void testCppStmtCodegen() {
@@ -152,6 +156,32 @@ void testMultiFunctionEmit() {
     expectThrows([] { (void)emitCppGeneratedLean({}, "empty.cpp", false); }, "empty program");
 }
 
+void testCppPostconditions() {
+    ProgramAst prog;
+    FunctionAst fn;
+    fn.name = "check";
+    fn.retType = CTypeKind::I32;
+    fn.returnsBool = true;
+    fn.params = {{"a", CTypeKind::I32, Passing::MutRef, false, "int"},
+                 {"b", CTypeKind::I32, Passing::ConstRef, false, "int"},
+                 {"flag", CTypeKind::I32, Passing::Value, true}};
+    fn.body = StmtAst::makeReturn(ExprAst::makeVar("flag", CTypeKind::I32));
+    prog.functions.push_back(std::move(fn));
+    const auto lean = emitCppGeneratedLean(prog, "check.cpp", false, true);
+    expectContains(lean, "refs := [\"a\", \"b\"]", "reference parameters");
+    expectContains(lean, "(flag : Bool)", "boolean parameter");
+    expectContains(lean, "C2Prop.validRefs", "alias layouts");
+    expectContains(lean, "out' = C2Prop.boolToI32 (checkSpec a b flag)", "boolean result");
+    expectContains(lean, "checkPost a b flag frame'.snapshot", "postcondition");
+
+    auto& param = prog.functions.front().params[1];
+    param.isBool = true;
+    param.refType = "bool";
+    const auto separate = emitCppGeneratedLean(prog, "check.cpp", false);
+    assert(separate.find("validRefs") == std::string::npos);
+    assert(separate.find("checkPost") == std::string::npos);
+}
+
 void testOptEquivalenceOnly() {
     FunctionAst origFn, optFn;
     origFn.name = "f";
@@ -186,8 +216,9 @@ int main() {
     testCppExprCodegen();
     testCppStmtCodegen();
     testMultiFunctionEmit();
+    testCppPostconditions();
     testOptEquivalenceOnly();
     testC11Regression();
-    std::cout << "ALL C++20 CODEGEN UNIT TESTS PASSED (5/5 suites)\n";
+    std::cout << "ALL C++20 CODEGEN UNIT TESTS PASSED (6/6 suites)\n";
     return 0;
 }

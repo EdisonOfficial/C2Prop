@@ -22,11 +22,11 @@ private theorem ofInt_toInt_eq (z : Int) (hlo : -2147483648 ≤ z) (hhi : z ≤ 
 private theorem mutual_exec : ∀ (k : Nat) (n : I32),
     n.toNat = k → 0 ≤ n.toInt → n.toInt ≤ 1000 →
     (∃ (cost : Nat),
-      ExecProgCall C2Prop.Generated.compiledProg "is_even" [.i32 n]
-        (.i32 (BitVec.ofInt 32 (if k % 2 = 0 then 1 else 0))) cost) ∧
+      ExecProgCall C2Prop.Generated.compiledProg "is_even" [.i32 n] []
+        (.i32 (BitVec.ofInt 32 (if k % 2 = 0 then 1 else 0))) ⟨[("n", .i32 n)], []⟩ cost) ∧
     (∃ (cost : Nat),
-      ExecProgCall C2Prop.Generated.compiledProg "is_odd" [.i32 n]
-        (.i32 (BitVec.ofInt 32 (if k % 2 = 0 then 0 else 1))) cost) := by
+      ExecProgCall C2Prop.Generated.compiledProg "is_odd" [.i32 n] []
+        (.i32 (BitVec.ofInt 32 (if k % 2 = 0 then 0 else 1))) ⟨[("n", .i32 n)], []⟩ cost) := by
   intro k
   induction k with
   | zero =>
@@ -37,13 +37,13 @@ private theorem mutual_exec : ∀ (k : Nat) (n : I32),
     exact ⟨
       ⟨_, ExecProgCall.call rfl rfl
         (ExecProgStmt.seqReturn (ExecProgStmt.iteTrue
-          (EvalProgExpr.cmp (EvalProgExpr.var (by simp [Env.lookup])) EvalProgExpr.litI32 hCmp)
+          (EvalProgExpr.cmp (EvalProgExpr.var rfl) EvalProgExpr.litI32 hCmp)
           (by decide)
           (ExecProgStmt.ret EvalProgExpr.litI32)))
         rfl⟩,
       ⟨_, ExecProgCall.call rfl rfl
         (ExecProgStmt.seqReturn (ExecProgStmt.iteTrue
-          (EvalProgExpr.cmp (EvalProgExpr.var (by simp [Env.lookup])) EvalProgExpr.litI32 hCmp)
+          (EvalProgExpr.cmp (EvalProgExpr.var rfl) EvalProgExpr.litI32 hCmp)
           (by decide)
           (ExecProgStmt.ret EvalProgExpr.litI32)))
         rfl⟩
@@ -65,11 +65,11 @@ private theorem mutual_exec : ∀ (k : Nat) (n : I32),
       have := i32_toInt_eq_toNat n hLo
       omega
     obtain ⟨⟨cEven, hEven⟩, ⟨cOdd, hOdd⟩⟩ := ih n1 hN1Nat (by omega) (by omega)
-    have hSubExpr : EvalProgExpr C2Prop.Generated.compiledProg [("n", .i32 n)]
-        (.bin .sub (.var "n") (.litI32 (BitVec.ofInt 32 1))) (.i32 n1) _ :=
-      EvalProgExpr.bin (EvalProgExpr.var (by simp [Env.lookup])) EvalProgExpr.litI32 hSub
-    have hArgs : EvalProgArgs C2Prop.Generated.compiledProg [("n", .i32 n)]
-        [(.bin .sub (.var "n") (.litI32 (BitVec.ofInt 32 1)))] [.i32 n1] _ :=
+    have hSubExpr : EvalProgExpr C2Prop.Generated.compiledProg ⟨[("n", .i32 n)], []⟩
+        (.bin .sub (.var "n") (.litI32 (BitVec.ofInt 32 1))) (.i32 n1) _ ⟨[("n", .i32 n)], []⟩ :=
+      EvalProgExpr.bin (EvalProgExpr.var rfl) EvalProgExpr.litI32 hSub
+    have hArgs : EvalProgArgs C2Prop.Generated.compiledProg ⟨[("n", .i32 n)], []⟩
+        [(.bin .sub (.var "n") (.litI32 (BitVec.ofInt 32 1)))] [.i32 n1] _ ⟨[("n", .i32 n)], []⟩ :=
       EvalProgArgs.cons hSubExpr EvalProgArgs.nil
     have hOddVal :
         (if k % 2 = 0 then (0 : Int) else 1) = (if (k + 1) % 2 = 0 then (1 : Int) else 0) := by
@@ -78,35 +78,29 @@ private theorem mutual_exec : ∀ (k : Nat) (n : I32),
         (if k % 2 = 0 then (1 : Int) else 0) = (if (k + 1) % 2 = 0 then (0 : Int) else 1) := by
       split <;> split <;> omega
     constructor
-    · cases hOdd with
-      | call hLk hBind hBody hRet =>
-        have hCall := EvalProgExpr.call hArgs hLk hBind hBody hRet
-        rw [← hOddVal]
-        exact ⟨_, ExecProgCall.call rfl rfl
-          (ExecProgStmt.seqNormal
-            (ExecProgStmt.iteFalse
-              (EvalProgExpr.cmp (EvalProgExpr.var (by simp [Env.lookup])) EvalProgExpr.litI32 hCmp)
-              (by decide) ExecProgStmt.skip)
-            (ExecProgStmt.ret hCall))
-          rfl⟩
-    · cases hEven with
-      | call hLk hBind hBody hRet =>
-        have hCall := EvalProgExpr.call hArgs hLk hBind hBody hRet
-        rw [← hEvenVal]
-        exact ⟨_, ExecProgCall.call rfl rfl
-          (ExecProgStmt.seqNormal
-            (ExecProgStmt.iteFalse
-              (EvalProgExpr.cmp (EvalProgExpr.var (by simp [Env.lookup])) EvalProgExpr.litI32 hCmp)
-              (by decide) ExecProgStmt.skip)
-            (ExecProgStmt.ret hCall))
-          rfl⟩
+    · rw [← hOddVal]
+      exact ⟨_, ExecProgCall.call rfl rfl
+        (ExecProgStmt.seqNormal
+          (ExecProgStmt.iteFalse
+            (EvalProgExpr.cmp (EvalProgExpr.var rfl) EvalProgExpr.litI32 hCmp)
+            (by decide) ExecProgStmt.skip)
+          (ExecProgStmt.ret (EvalProgExpr.call hArgs hOdd rfl)))
+        rfl⟩
+    · rw [← hEvenVal]
+      exact ⟨_, ExecProgCall.call rfl rfl
+        (ExecProgStmt.seqNormal
+          (ExecProgStmt.iteFalse
+            (EvalProgExpr.cmp (EvalProgExpr.var rfl) EvalProgExpr.litI32 hCmp)
+            (by decide) ExecProgStmt.skip)
+          (ExecProgStmt.ret (EvalProgExpr.call hArgs hEven rfl)))
+        rfl⟩
 
 end C2Prop.Proof
 
 theorem verified : C2Prop.Generated.obligation := by
   intro n ⟨hLo, hHi⟩
   obtain ⟨⟨cost, hCall⟩, _⟩ := C2Prop.Proof.mutual_exec n.toNat n rfl hLo hHi
-  refine ⟨.i32 (BitVec.ofInt 32 (if n.toNat % 2 = 0 then 1 else 0)), cost, hCall, ?_⟩
+  refine ⟨.i32 (BitVec.ofInt 32 (if n.toNat % 2 = 0 then 1 else 0)), _, cost, hCall, ?_⟩
   change (BitVec.ofInt 32 (if n.toNat % 2 = 0 then 1 else 0)).toInt =
     if n.toNat % 2 = 0 then 1 else 0
   split <;> decide

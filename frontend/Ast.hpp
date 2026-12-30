@@ -87,6 +87,7 @@ enum class ExprKind {
     LitI64,
     LitF64,
     Cast,
+    ToBool,
     Var,
     Neg,
     Lnot,
@@ -250,7 +251,7 @@ struct ExprAst {
     static std::unique_ptr<ExprAst> makeVecSize(std::string arrName) {
         auto e = std::make_unique<ExprAst>();
         e->kind = ExprKind::VecSize;
-        e->type = CTypeKind::I32;
+        e->type = CTypeKind::U64;
         e->varName = std::move(arrName);
         return e;
     }
@@ -460,9 +461,15 @@ struct StmtAst {
     }
 };
 
+enum class Passing { Value, ConstRef, MutRef };
+
 struct ParamAst {
     std::string name;
     CTypeKind type;
+    Passing passing = Passing::Value;
+    bool isBool = false;
+    // Distinguish source types that share a runtime representation, e.g. bool and int.
+    std::string refType = {};
 };
 
 struct FunctionAst {
@@ -471,6 +478,7 @@ struct FunctionAst {
     std::vector<ParamAst> params;
     std::unique_ptr<StmtAst> body;
     TargetConfig target;
+    bool returnsBool = false;
 };
 
 struct ProgramAst {

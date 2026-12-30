@@ -119,12 +119,19 @@ run_case "OI" "oi_knapsack01"       "benchmarks/oi_knapsack01/knapsack01.c"     
 run_case "OI" "oi_sieve"            "benchmarks/oi_sieve/sieve.c"                  "benchmarks/oi_sieve/Spec.lean"                       "benchmarks/oi_sieve/Proof_ok.lean"                       "VERIFIED"
 run_case "OI" "oi_dijkstra"         "benchmarks/oi_dijkstra/dijkstra.c"            "benchmarks/oi_dijkstra/Spec.lean"                    "benchmarks/oi_dijkstra/Proof_ok.lean"                    "VERIFIED"
 
-# C++17 recursion, mutual recursion, and standard library operations
+# C++17 recursion, effects, control flow and standard library operations
 run_case "CPP" "cpp_rec_fact"        "benchmarks/cpp_rec_fact/fact.cpp"                    "benchmarks/cpp_rec_fact/Spec.lean"        "benchmarks/cpp_rec_fact/Proof_ok.lean"        "VERIFIED"
 run_case "CPP" "cpp_rec_gcd"         "benchmarks/cpp_rec_gcd/rec_gcd.cpp"                  "benchmarks/cpp_rec_gcd/Spec.lean"         "benchmarks/cpp_rec_gcd/Proof_ok.lean"         "VERIFIED"
 run_case "CPP" "cpp_mutual_rec"      "benchmarks/cpp_mutual_rec/mutual.cpp"                "benchmarks/cpp_mutual_rec/Spec.lean"      "benchmarks/cpp_mutual_rec/Proof_ok.lean"      "VERIFIED"
 run_case "CPP" "cpp_vec_ops"         "benchmarks/cpp_vec_ops/vec_ops.cpp"                  "benchmarks/cpp_vec_ops/Spec.lean"         "benchmarks/cpp_vec_ops/Proof_ok.lean"         "VERIFIED"
 run_case "CPP" "cpp_vec_reverse_abs" "benchmarks/cpp_vec_reverse_abs/vec_reverse_abs.cpp"  "benchmarks/cpp_vec_reverse_abs/Spec.lean" "benchmarks/cpp_vec_reverse_abs/Proof_ok.lean" "VERIFIED"
+run_case "CPP" "cpp_ref_alias"       "benchmarks/cpp_ref_alias/alias.cpp"                 "benchmarks/cpp_ref_alias/Spec.lean"       "benchmarks/cpp_ref_alias/Proof_ok.lean"       "VERIFIED"
+run_case "CPP" "cpp_ref_temp"        "benchmarks/cpp_ref_temp/temp.cpp"                   "benchmarks/cpp_ref_temp/Spec.lean"        "benchmarks/cpp_ref_temp/Proof_ok.lean"        "VERIFIED"
+run_case "CPP" "cpp_ref_pair"        "benchmarks/cpp_ref_pair/pair.cpp"                   "benchmarks/cpp_ref_pair/Spec.lean"        "benchmarks/cpp_ref_pair/Proof_ok.lean"        "VERIFIED"
+run_case "CPP" "cpp_continue"        "benchmarks/cpp_continue/loop.cpp"                   "benchmarks/cpp_continue/Spec.lean"        "benchmarks/cpp_continue/Proof_ok.lean"        "VERIFIED"
+run_case "CPP" "cpp_bool_effect"     "benchmarks/cpp_bool_effect/gated.cpp"               "benchmarks/cpp_bool_effect/Spec.lean"     "benchmarks/cpp_bool_effect/Proof_ok.lean"     "VERIFIED"
+run_case "CPP" "cpp_vec_append"      "benchmarks/cpp_vec_append/append.cpp"               "benchmarks/cpp_vec_append/Spec.lean"      "benchmarks/cpp_vec_append/Proof_ok.lean"      "VERIFIED"
+run_case "CPP" "cpp_vec_append_bug"  "benchmarks/cpp_vec_append/append_buggy.cpp"         "benchmarks/cpp_vec_append/Spec.lean"      "benchmarks/cpp_vec_append/Proof_refute.lean"  "REFUTED"
 
 # Semantic equivalence (ProofOpt)
 run_opt_case "D2" "sum_i32_opt_buggy" "benchmarks/proofopt/sum_i32/orig.c" "benchmarks/proofopt/sum_i32/opt_buggy.c" "benchmarks/proofopt/sum_i32/Spec.lean" "benchmarks/proofopt/sum_i32/Proof_buggy_refute.lean" "REFUTED"

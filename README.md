@@ -48,7 +48,7 @@ flowchart TD
 
 ## 核心能力与已建模语义（`lean/C2Prop/`）
 
-- **数据类型与位宽**：`u32` / `i32`（`BitVec 32`）、`u64` / `i64`（`BitVec 64`）、`f64`（IEEE-754 位模式 `BitVec 64`）、`void` / `unit`，以及数组/`std::vector` 容器 `arrU32` / `arrI32` / `arrU64` / `arrI64` / `arrF64`（不同数组参数默认构造上互不相交）。
+- **数据类型与位宽**：`u32` / `i32`（`BitVec 32`）、`u64` / `i64`（`BitVec 64`）、`f64`（IEEE-754 位模式 `BitVec 64`）、`void` / `unit`，以及数组/`std::vector` 容器 `arrU32` / `arrI32` / `arrU64` / `arrI64` / `arrF64`（C11 的数组参数各自独立，C++17 的引用可共享同一对象）。
 - **显式错误 / UB (`ExecError`)**：`unboundVar`、`arityMismatch`、`typeMismatch`、`divByZero`、`signedOverflow`、`shiftOutOfRange`、`outOfBounds`、`notAnArray`、`unsupportedCast`。
 - **表达式与语句**：字面量、变量、`cast`、四则/取模/位运算/比较、短路 `&&`/`||` 与三目 `?:`、下标读写、`decl`、`assign`、`if`/`else`、`while`/`do-while`/`for`、`break`/`continue`/`return`。
 - **C++17 OI/CP 扩展 (`C2Prop.CppCall`)**：多函数程序 `CProg`、互归纳大步语义 `EvalProgExpr` / `EvalProgArgs` / `ExecProgStmt`（支持**直接递归与互递归，无需 `fuel`**）、`std::min` / `std::max` / `std::abs`、`std::swap`、`std::vector` 的 `[]` / `size()` / `push_back` / `pop_back` / `std::reverse`。
@@ -68,35 +68,43 @@ C2Prop/
 ├── verifier/
 │   ├── Verifier.{hpp,cpp}         # C++ 验证器封装
 │   ├── verify_proof.sh            # 隔离 Lean 内核校验脚本
-│   ├── run_benchmark.sh           # C11 / C++17 / OI / 等价性回归（41 个用例）
+│   ├── run_benchmark.sh           # C11 / C++17 / OI / 等价性回归（48 个用例）
 │   └── run_cpp_unit_tests.sh      # C++20 代码生成单元测试脚本
 ├── tests/
 │   ├── run_tests.sh               # 端到端测试脚本
-│   └── test_cpp_codegen.cpp       # 零外部依赖 C++20 单元测试（5 组套件）
+│   ├── test_cpp_codegen.cpp       # C++20 代码生成单元测试（6 组套件）
+│   └── test_cpp_runtime.cpp       # 原生 C++17 引用与容器行为对照
 ├── lean/                          # Lean 4.37.1 语义库（零 Mathlib）
 │   └── C2Prop/                    # Integer / Int64 / Float / FloatError / Syntax / Semantics / ProofLib / CppCall
-└── benchmarks/                    # 36 个顶层基准目录（含 OI 10 题 + C++17/递归 5 题 + 等价性对比）
+└── benchmarks/                    # 42 个顶层基准目录（含 OI 10 题、C++17 用例与等价性对比）
 ```
 
 ## 当前验证状态
 
 测试环境为 Debian 13（x86_64）、GCC 14.2.0、Clang 19.1.7 和 Lean 4.37.1。
 
-- **C++20 代码生成单元测试**通过 5/5 组，覆盖多函数入口选择与 `opt-prepare` 的语义等价命题。编译选项为 `-Wall -Wextra -Wpedantic -Werror`。
-- **端到端测试**通过 38/38 项，覆盖规约匹配、入口歧义、向量区间、临时对象、验证结果、退出码、生成结果的可复现性和证明包完整性。
-- **完整回归**的 41/41 个用例均符合预期，其中 34 个 `VERIFIED`、6 个 `REFUTED`、1 个 `UNSUPPORTED`。用例覆盖 C11、5 个 C++17 样例、10 个 OI 经典算法以及 `proofopt/sum_i32` 的正例和反例。
+- **C++20 代码生成单元测试**通过 6/6 组，覆盖布尔转换、引用别名、后置条件、多函数入口选择与 `opt-prepare` 的语义等价命题。编译选项为 `-Wall -Wextra -Wpedantic -Werror`。
+- **端到端测试**通过 55/55 项，覆盖原生 C++17 行为、规约匹配、声明解析、求值顺序、向量区间、临时对象、验证结果、退出码、生成结果的可复现性和证明包完整性。
+- **全仓回归**的 48/48 个用例均符合预期，其中 40 个 `VERIFIED`、7 个 `REFUTED`、1 个 `UNSUPPORTED`。用例覆盖 C11、12 个 C++17 样例、10 个 OI 经典算法以及 `proofopt/sum_i32` 的正例和反例。
 
 ### C++17 回归样例
 
-以下 5 个样例已纳入默认回归。单独运行 `bash verifier/run_benchmark.sh --cpp` 可以逐项查看 Lean 的判定和公理审计结果。
+以下 12 个样例已纳入默认回归，其中 11 个正例和 1 个反例。单独运行 `bash verifier/run_benchmark.sh --cpp` 可以逐项查看 Lean 的判定和公理审计结果。
 
 | 样例 | 验证入口 | 验证内容 | 实测状态 |
 | --- | --- | --- | --- |
 | [递归阶乘](benchmarks/cpp_rec_fact/) | `fact` | 在 0 到 12 的输入范围内，递归结果等于数学阶乘 | `VERIFIED` |
 | [递归最大公约数](benchmarks/cpp_rec_gcd/) | `rec_gcd` | 非负整数上的欧几里得递归结果等于 `Nat.gcd` | `VERIFIED` |
 | [奇偶互递归](benchmarks/cpp_mutual_rec/) | `is_even` | 在 0 到 1000 的输入范围内，偶数返回 1，奇数返回 0 | `VERIFIED` |
-| [向量交换与追加](benchmarks/cpp_vec_ops/) | `vec_minmax_swap` | 交换元素并追加最大值与最小值之差后，返回原长度加 1 | `VERIFIED` |
-| [向量反转与绝对值](benchmarks/cpp_vec_reverse_abs/) | `vec_reverse_abs` | 反转并移除末项后，返回原末项的绝对值与新长度之和 | `VERIFIED` |
+| [向量交换与追加](benchmarks/cpp_vec_ops/) | `vec_minmax_swap` | 前两项互换，其余元素保持原值，末尾追加差值，返回原长度加 1 | `VERIFIED` |
+| [向量反转与绝对值](benchmarks/cpp_vec_reverse_abs/) | `vec_reverse_abs` | 最终向量等于输入反转后去掉末项，返回原末项的绝对值与新长度之和 | `VERIFIED` |
+| [引用与多层调用](benchmarks/cpp_ref_alias/) | `alias_sum` | 别名共享更新，提前返回后保留修改，调用者能读取新值 | `VERIFIED` |
+| [临时值与只读引用](benchmarks/cpp_ref_temp/) | `with_temp` | `+x` 产生的临时值保留自增前的值 | `VERIFIED` |
+| [共享或独立的入口参数](benchmarks/cpp_ref_pair/) | `clear_pair` | 两个引用在所有有效的别名关系下都指向值为零的对象 | `VERIFIED` |
+| [循环与同名函数](benchmarks/cpp_continue/) | `count_two` | 两次 `continue` 后退出，将布尔值提升为 1，调用自定义 `max` 得到 3 | `VERIFIED` |
+| [布尔短路与写回](benchmarks/cpp_bool_effect/) | `gated` | 开关关闭时保留原值，开启时取反并返回新值 | `VERIFIED` |
+| [向量跨函数写回](benchmarks/cpp_vec_append/append.cpp) | `append_size` | 写回追加 7 的向量，并以 `size_t` 返回长度 | `VERIFIED` |
+| [向量内容反例](benchmarks/cpp_vec_append/append_buggy.cpp) | `append_size` | 空向量追加 0 时长度正确，元素值违反后置条件 | `REFUTED` |
 
 ## 构建与运行
 
@@ -130,6 +138,25 @@ build/c2prop prepare "$example/mutual.cpp" --spec "$example/Spec.lean" \
 build/c2prop check "$example/Proof_ok.lean" --bundle build/mutual
 ```
 
-前端按函数名解析调用，向量反转支持同一容器的完整区间 `std::reverse(v.begin(), v.end())`。`prepare` 对同名重载定义、带析构副作用的临时对象语句以及部分区间反转返回 `UNSUPPORTED`。
+### C++17 引用和返回后的状态
+
+对于具名的标量和向量，`T&` 与 `const T&` 保留对象身份。把同一个对象传给多个引用时，所有引用都能读到最新写入的值。把相同的值存进不同对象时，各自的修改相互独立。示例 [alias.cpp](benchmarks/cpp_ref_alias/alias.cpp) 将同一对象转发两次，[temp.cpp](benchmarks/cpp_ref_temp/temp.cpp) 则用 `+x` 为只读引用创建临时值。
+
+- 入口有多个同类型引用时，证明覆盖共享对象和独立对象的情形。`validRefs` 要求指向同一对象的形参具有一致的初值。
+- `ExecProgCall` 记录返回值和最终的 `ProgFrame`。表达式、短路判断、循环条件和提前返回都会传递最新状态。`do-while` 执行 `continue` 后先判断条件。
+- `bool` 在入口规约中使用 Lean 的 `Bool`。执行时标量到布尔值的转换产生 0 或 1。目标平台为 x86_64 Linux，`vector::size()` 产生 64 位无符号数，转成 `int` 时保留低 32 位。
+
+有返回值的入口用 `<函数名>Spec` 描述结果。在 `Spec.lean` 中再定义 `<函数名>Post`，生成的命题会同时检查返回值和最终环境。两个条件共用同一次执行。以 [追加向量元素](benchmarks/cpp_vec_append/) 为例，返回长度和完整向量分别满足以下规约。
+
+```lean
+def append_sizeSpec (a : List C2Prop.I32) : Nat := a.length + 1
+
+def append_sizePost (a : List C2Prop.I32) (env : C2Prop.Env) : Prop :=
+  env.lookup "a" = some (.arrI32 (a ++ [7]))
+```
+
+`manifest.json` 的 `has_postcondition` 标明是否生成了附加的 `Post` 条件。对于 `void` 入口，`Spec` 直接接收原始参数和最终环境，见 [clear_pairSpec](benchmarks/cpp_ref_pair/Spec.lean)。迁移旧版 C++ 证明时，请重新运行 `prepare`，并在证明中为表达式和函数调用提供执行后的状态。
+
+前端按 Clang 选中的声明区分用户函数和标准库函数。向量反转覆盖同一容器的完整区间 `std::reverse(v.begin(), v.end())`。对于元素引用、返回引用、同名重载定义、带析构副作用的临时对象、部分区间反转以及可能依赖操作数求值顺序的写入，`prepare` 返回 `UNSUPPORTED`。将有副作用的调用拆成独立语句，可以明确执行顺序。
 
 > 说明：`c2prop prepare` / `opt-prepare` 依赖 `clang` / `clang++` 导出 AST JSON；`c2prop check` 仅依赖 `lean` / `lake` / `jq` / `sha256sum`。底层 Lean 操作语义保留 `cost` 字段以兼容既有证明与后续扩展，但命题编译器当前仅生成正确性与语义等价性义务。
