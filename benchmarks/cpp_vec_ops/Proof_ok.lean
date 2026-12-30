@@ -108,13 +108,12 @@ theorem verified : C2Prop.Generated.obligation := by
       (.returned (.i32 (BitVec.ofInt 32 (a3.length : Int)))) _ :=
     C2Prop.ExecProgStmt.ret
       (C2Prop.EvalProgExpr.vecSize (arrVal := .arrI32 a3) (by simp [C2Prop.Env.lookup]) (by simp [C2Prop.valVecLen]))
+  have hBounds := C2Prop.ExecProgStmt.seqNormal
+    (C2Prop.ExecProgStmt.seqNormal hSwap hDeclLo) hDeclHi
+  have hBody := C2Prop.ExecProgStmt.seqNormal
+    (C2Prop.ExecProgStmt.seqNormal hBounds hPush) hRet
   refine ⟨.i32 (BitVec.ofInt 32 (a3.length : Int)), _,
-    C2Prop.ExecProgCall.call rfl rfl
-      (C2Prop.ExecProgStmt.seqNormal hSwap
-        (C2Prop.ExecProgStmt.seqNormal hDeclLo
-          (C2Prop.ExecProgStmt.seqNormal hDeclHi
-            (C2Prop.ExecProgStmt.seqNormal hPush hRet))))
-      rfl, ?_⟩
+    C2Prop.ExecProgCall.call rfl rfl hBody rfl, ?_⟩
   have hLen3 : (a3.length : Int) = (a.length + 1 : Int) := by
     simp [a3, ha2Len]
   change (BitVec.ofInt 32 (a3.length : Int)).toInt = (a.length + 1 : Int)

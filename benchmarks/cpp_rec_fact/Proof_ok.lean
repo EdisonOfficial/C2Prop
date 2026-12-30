@@ -39,8 +39,8 @@ private theorem fact_body_exec : ∀ (k : Nat) (n : I32),
     n.toNat = k → 0 ≤ n.toInt → n.toInt ≤ 12 →
     ∃ (out : I32) (cost : Nat),
       ExecProgStmt C2Prop.Generated.compiledProg [("n", .i32 n)]
-        (.ite (.cmp .le (.var "n") (.litI32 (BitVec.ofInt 32 1)))
-              (.ret (.litI32 (BitVec.ofInt 32 1)))
+        (.seq (.ite (.cmp .le (.var "n") (.litI32 (BitVec.ofInt 32 1)))
+                    (.ret (.litI32 (BitVec.ofInt 32 1))) .skip)
               (.ret (.bin .mul (.var "n") (.call "fact" [(.bin .sub (.var "n") (.litI32 (BitVec.ofInt 32 1)))]))))
         (.returned (.i32 out)) cost ∧
       out.toInt = (mathFact k : Int) := by
@@ -53,10 +53,10 @@ private theorem fact_body_exec : ∀ (k : Nat) (n : I32),
     have hCmp : evalProgCmpOp .le (.i32 n) (.i32 (BitVec.ofInt 32 1)) = .ok (boolToI32 true) := by
       have h1 : (BitVec.ofInt 32 1).toInt = 1 := by decide
       simp [evalProgCmpOp, evalCmpOpAll, hLe]
-    refine ⟨BitVec.ofInt 32 1, _, ExecProgStmt.iteTrue
+    refine ⟨BitVec.ofInt 32 1, _, ExecProgStmt.seqReturn (ExecProgStmt.iteTrue
       (EvalProgExpr.cmp (EvalProgExpr.var (by simp [Env.lookup])) EvalProgExpr.litI32 hCmp)
       (by decide)
-      (ExecProgStmt.ret EvalProgExpr.litI32), ?_⟩
+      (ExecProgStmt.ret EvalProgExpr.litI32)), ?_⟩
     decide
   | succ m ih =>
     intro n hNat h0 h12
@@ -67,10 +67,10 @@ private theorem fact_body_exec : ∀ (k : Nat) (n : I32),
       have hCmp : evalProgCmpOp .le (.i32 n) (.i32 (BitVec.ofInt 32 1)) = .ok (boolToI32 true) := by
         have h1 : (BitVec.ofInt 32 1).toInt = 1 := by decide
         simp [evalProgCmpOp, evalCmpOpAll, hLe]
-      refine ⟨BitVec.ofInt 32 1, _, ExecProgStmt.iteTrue
+      refine ⟨BitVec.ofInt 32 1, _, ExecProgStmt.seqReturn (ExecProgStmt.iteTrue
         (EvalProgExpr.cmp (EvalProgExpr.var (by simp [Env.lookup])) EvalProgExpr.litI32 hCmp)
         (by decide)
-        (ExecProgStmt.ret EvalProgExpr.litI32), ?_⟩
+        (ExecProgStmt.ret EvalProgExpr.litI32)), ?_⟩
       decide
     · have hNotLe : ¬ n.toInt ≤ 1 := by omega
       have hCmp : evalProgCmpOp .le (.i32 n) (.i32 (BitVec.ofInt 32 1)) = .ok (boolToI32 false) := by
@@ -108,9 +108,10 @@ private theorem fact_body_exec : ∀ (k : Nat) (n : I32),
             (EvalProgExpr.bin (EvalProgExpr.var (by simp [Env.lookup])) EvalProgExpr.litI32 hSub)
             EvalProgArgs.nil)
           rfl rfl hRec rfl
-      refine ⟨res, _, ExecProgStmt.iteFalse
-        (EvalProgExpr.cmp (EvalProgExpr.var (by simp [Env.lookup])) EvalProgExpr.litI32 hCmp)
-        (by decide)
+      refine ⟨res, _, ExecProgStmt.seqNormal
+        (ExecProgStmt.iteFalse
+          (EvalProgExpr.cmp (EvalProgExpr.var (by simp [Env.lookup])) EvalProgExpr.litI32 hCmp)
+          (by decide) ExecProgStmt.skip)
         (ExecProgStmt.ret (EvalProgExpr.bin (EvalProgExpr.var (by simp [Env.lookup])) hCall hMul)), ?_⟩
       rw [hRes_toInt, hrVal, hNatEq, hNat]
       simp [mathFact]

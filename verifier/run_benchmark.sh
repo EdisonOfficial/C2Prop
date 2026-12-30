@@ -24,104 +24,51 @@ now_ms() {
   date +%s%3N
 }
 
-run_case() {
-  local phase="$1"
-  local name="$2"
-  local cfile="$3"
-  local spec="$4"
-  local proof="$5"
-  local expected="$6"
+FILTER=${1:-}
+if [[ $# -gt 1 || ( -n "$FILTER" && "$FILTER" != "--cpp" ) ]]; then
+  echo "Usage: $0 [--cpp]" >&2
+  exit 2
+fi
 
-  local bdir="$WORK/$name"
-  local t0 t1 elapsed out status axioms
+# Keep prepare, check, and verdict accounting identical for both languages.
+run_benchmark() {
+  local phase="$1" name="$2" expected="$3" proof="$4"
+  shift 4
+  if [[ "$FILTER" == "--cpp" && "$phase" != "CPP" ]]; then
+    return 0
+  fi
 
+  local bdir="$WORK/$name" t0 elapsed out status axioms rc=0
   TOTAL=$((TOTAL + 1))
   t0="$(now_ms)"
-
-  if [[ "$expected" == "UNSUPPORTED" ]]; then
-    set +e
-    out="$("$CLI" prepare "$ROOT/$cfile" --spec "$ROOT/$spec" --out "$bdir" 2>&1)"
-    local rc=$?
-    set -e
-    t1="$(now_ms)"
-    elapsed=$((t1 - t0))
-    TOTAL_MS=$((TOTAL_MS + elapsed))
-    if [[ $rc -eq 3 ]] && grep -q "STATUS: UNSUPPORTED" <<<"$out"; then
-      status="UNSUPPORTED"
-      UNSUPPORTED=$((UNSUPPORTED + 1))
-      axioms="-"
-    else
-      status="FAIL(rc=$rc)"
-      FAIL=$((FAIL + 1))
-      axioms="-"
-    fi
-    run_opt_case() {
-  local phase="$1"
-  local name="$2"
-  local orig="$3"
-  local opt="$4"
-  local spec="$5"
-  local proof="$6"
-  local expected="$7"
-
-  local bdir="$WORK/$name"
-  local t0 t1 elapsed out status axioms
-
-  TOTAL=$((TOTAL + 1))
-  t0="$(now_ms)"
-
-  "$CLI" opt-prepare "$ROOT/$orig" "$ROOT/$opt" --spec "$ROOT/$spec" --out "$bdir" >/dev/null
-  set +e
-  out="$("$CLI" check "$ROOT/$proof" --bundle "$bdir" 2>&1)"
-  set -e
-  t1="$(now_ms)"
-  elapsed=$((t1 - t0))
+  out="$("$CLI" "$@" --out "$bdir" 2>&1)" || rc=$?
+  if [[ $rc -eq 0 && "$expected" != "UNSUPPORTED" ]]; then
+    out="$("$CLI" check "$ROOT/$proof" --bundle "$bdir" 2>&1)" || rc=$?
+  fi
+  elapsed=$(( $(now_ms) - t0 ))
   TOTAL_MS=$((TOTAL_MS + elapsed))
 
-  status="$(grep -oE '^STATUS: [A-Z]+' <<<"$out" | tail -n1 | awk '{print $2}' || true)"
-  axioms="$(grep -E '^AXIOMS: ' <<<"$out" | tail -n1 | sed 's/^AXIOMS: //' || true)"
-  [[ -z "$status" ]] && status="UNKNOWN"
-  [[ -z "$axioms" ]] && axioms="-"
-
-  case "$status" in
-    VERIFIED) VERIFIED=$((VERIFIED + 1)) ;;
-    REFUTED)  REFUTED=$((REFUTED + 1)) ;;
-    *)        UNKNOWN=$((UNKNOWN + 1)) ;;
+  status="$(awk '/^STATUS: / {s=$2} END {print s}' <<<"$out")"
+  axioms="$(sed -n 's/^AXIOMS: //p' <<<"$out" | tail -n 1)"
+  case "$status:$rc" in
+    VERIFIED:0)    VERIFIED=$((VERIFIED + 1)) ;;
+    REFUTED:0)     REFUTED=$((REFUTED + 1)) ;;
+    UNSUPPORTED:3) UNSUPPORTED=$((UNSUPPORTED + 1)) ;;
+    *)             status="UNKNOWN"; UNKNOWN=$((UNKNOWN + 1)) ;;
   esac
   if [[ "$status" != "$expected" ]]; then
     FAIL=$((FAIL + 1))
+    printf 'Diagnostic for %s (exit %d)\n%s\n' "$name" "$rc" "$out" >&2
   fi
-
-  printf "%-6s %-22s %-12s %-12s %6dms  %s\n" "$phase" "$name" "$expected" "$status" "$elapsed" "$axioms"
+  printf "%-6s %-22s %-12s %-12s %6dms  %s\n" "$phase" "$name" "$expected" "$status" "$elapsed" "${axioms:--}"
 }
 
-printf "%-6s %-22s %-12s %-12s %6dms  %s\n" "$phase" "$name" "$expected" "$status" "$elapsed" "$axioms"
-    return
-  fi
+run_case() {
+  run_benchmark "$1" "$2" "$6" "$5" prepare "$ROOT/$3" --spec "$ROOT/$4"
+}
 
-  "$CLI" prepare "$ROOT/$cfile" --spec "$ROOT/$spec" --out "$bdir" >/dev/null
-  set +e
-  out="$("$CLI" check "$ROOT/$proof" --bundle "$bdir" 2>&1)"
-  set -e
-  t1="$(now_ms)"
-  elapsed=$((t1 - t0))
-  TOTAL_MS=$((TOTAL_MS + elapsed))
-
-  status="$(grep -oE '^STATUS: [A-Z]+' <<<"$out" | tail -n1 | awk '{print $2}' || true)"
-  axioms="$(grep -E '^AXIOMS: ' <<<"$out" | tail -n1 | sed 's/^AXIOMS: //' || true)"
-  [[ -z "$status" ]] && status="UNKNOWN"
-  [[ -z "$axioms" ]] && axioms="-"
-
-  case "$status" in
-    VERIFIED) VERIFIED=$((VERIFIED + 1)) ;;
-    REFUTED)  REFUTED=$((REFUTED + 1)) ;;
-    *)        UNKNOWN=$((UNKNOWN + 1)) ;;
-  esac
-  if [[ "$status" != "$expected" ]]; then
-    FAIL=$((FAIL + 1))
-  fi
-
-  printf "%-6s %-22s %-12s %-12s %6dms  %s\n" "$phase" "$name" "$expected" "$status" "$elapsed" "$axioms"
+run_opt_case() {
+  run_benchmark "$1" "$2" "$7" "$6" opt-prepare "$ROOT/$3" "$ROOT/$4" --spec "$ROOT/$5"
 }
 
 printf "%-6s %-22s %-12s %-12s %8s  %s\n" "Phase" "Benchmark" "Expected" "Verdict" "Time" "Axioms"
@@ -172,7 +119,14 @@ run_case "OI" "oi_knapsack01"       "benchmarks/oi_knapsack01/knapsack01.c"     
 run_case "OI" "oi_sieve"            "benchmarks/oi_sieve/sieve.c"                  "benchmarks/oi_sieve/Spec.lean"                       "benchmarks/oi_sieve/Proof_ok.lean"                       "VERIFIED"
 run_case "OI" "oi_dijkstra"         "benchmarks/oi_dijkstra/dijkstra.c"            "benchmarks/oi_dijkstra/Spec.lean"                    "benchmarks/oi_dijkstra/Proof_ok.lean"                    "VERIFIED"
 
-# Direction 2: Provably Correct Optimization (ProofOpt)
+# C++17 recursion, mutual recursion, and standard library operations
+run_case "CPP" "cpp_rec_fact"        "benchmarks/cpp_rec_fact/fact.cpp"                    "benchmarks/cpp_rec_fact/Spec.lean"        "benchmarks/cpp_rec_fact/Proof_ok.lean"        "VERIFIED"
+run_case "CPP" "cpp_rec_gcd"         "benchmarks/cpp_rec_gcd/rec_gcd.cpp"                  "benchmarks/cpp_rec_gcd/Spec.lean"         "benchmarks/cpp_rec_gcd/Proof_ok.lean"         "VERIFIED"
+run_case "CPP" "cpp_mutual_rec"      "benchmarks/cpp_mutual_rec/mutual.cpp"                "benchmarks/cpp_mutual_rec/Spec.lean"      "benchmarks/cpp_mutual_rec/Proof_ok.lean"      "VERIFIED"
+run_case "CPP" "cpp_vec_ops"         "benchmarks/cpp_vec_ops/vec_ops.cpp"                  "benchmarks/cpp_vec_ops/Spec.lean"         "benchmarks/cpp_vec_ops/Proof_ok.lean"         "VERIFIED"
+run_case "CPP" "cpp_vec_reverse_abs" "benchmarks/cpp_vec_reverse_abs/vec_reverse_abs.cpp"  "benchmarks/cpp_vec_reverse_abs/Spec.lean" "benchmarks/cpp_vec_reverse_abs/Proof_ok.lean" "VERIFIED"
+
+# Semantic equivalence (ProofOpt)
 run_opt_case "D2" "sum_i32_opt_buggy" "benchmarks/proofopt/sum_i32/orig.c" "benchmarks/proofopt/sum_i32/opt_buggy.c" "benchmarks/proofopt/sum_i32/Spec.lean" "benchmarks/proofopt/sum_i32/Proof_buggy_refute.lean" "REFUTED"
 run_opt_case "D2" "sum_i32_opt_safe"  "benchmarks/proofopt/sum_i32/orig.c" "benchmarks/proofopt/sum_i32/opt_safe.c"  "benchmarks/proofopt/sum_i32/Spec.lean" "benchmarks/proofopt/sum_i32/Proof_safe.lean"         "VERIFIED"
 

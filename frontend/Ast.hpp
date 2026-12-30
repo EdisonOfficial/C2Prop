@@ -475,6 +475,7 @@ struct FunctionAst {
 
 struct ProgramAst {
     std::vector<FunctionAst> functions;
+    // Empty selects the sole function or the unique entry named by Spec.lean.
     std::string entryName;
     TargetConfig target;
 };

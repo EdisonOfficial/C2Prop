@@ -96,6 +96,63 @@ STATUS_PTR="$(printf '%s\n' "$OUT_PTR" | awk '/^STATUS:/{print $2}')"
 assert_eq "pointer status" "$STATUS_PTR" "UNSUPPORTED"
 assert_eq "pointer exit code 3" "$RC_PTR" "3"
 
+echo ""
+echo "=== Case: C++17 entry selection ==="
+MUTUAL="$BENCH/cpp_mutual_rec/mutual.cpp"
+CPP_SPEC="$TMP_TEST/MutualSpec.lean"
+CPP_BUNDLE="$TMP_TEST/bundle_mutual"
+cp "$BENCH/cpp_mutual_rec/Spec.lean" "$CPP_SPEC"
+cat >> "$CPP_SPEC" <<'EOF'
+
+-- def is_oddSpec (n : C2Prop.I32) := 0
+/- /- nested comment -/ abbrev is_oddSpec := is_evenSpec -/
+def exampleText := "def is_oddSpec := is_evenSpec"
+EOF
+"$C2PROP" prepare "$MUTUAL" --spec "$CPP_SPEC" --out "$CPP_BUNDLE" >/dev/null
+assert_eq "inferred C++ entry" "$(jq -r .function_name "$CPP_BUNDLE/manifest.json")" "is_even"
+assert_eq "inferred precondition" "$(jq -r .has_precondition "$CPP_BUNDLE/manifest.json")" "true"
+assert_eq "entry in generated call" "$(grep -c 'ExecProgCall compiledProg "is_even"' "$CPP_BUNDLE/Generated.lean")" "1"
+
+assert_prepare_error() {
+  local label="$1" expected="$2" rc=0
+  shift 2
+  "$C2PROP" prepare "$@" --out "$TMP_TEST/rejected" >"$TMP_TEST/prepare.log" 2>&1 || rc=$?
+  assert_eq "$label" "$rc" "$expected"
+  if [[ "$rc" != "$expected" ]]; then cat "$TMP_TEST/prepare.log"; fi
+}
+
+echo 'abbrev is_oddSpec (n : C2Prop.I32) : Int := 1 - is_evenSpec n' >> "$CPP_SPEC"
+assert_prepare_error "ambiguous entry" 1 "$MUTUAL" --spec "$CPP_SPEC"
+assert_prepare_error "unknown entry" 1 "$MUTUAL" --spec "$CPP_SPEC" --entry bad_name
+assert_prepare_error "C11 rejects --entry" 2 "$BENCH/max2/max2.c" --spec "$BENCH/max2/Spec.lean" --entry max2
+"$C2PROP" prepare "$MUTUAL" --spec "$CPP_SPEC" --entry is_odd --out "$CPP_BUNDLE" >/dev/null
+assert_eq "explicit C++ entry" "$(jq -r .function_name "$CPP_BUNDLE/manifest.json")" "is_odd"
+assert_eq "precondition belongs to selected entry" "$(jq -r .has_precondition "$CPP_BUNDLE/manifest.json")" "false"
+assert_eq "explicit specification" "$(grep -c ' = is_oddSpec n' "$CPP_BUNDLE/Generated.lean")" "1"
+
+cat > "$TMP_TEST/overloads.cpp" <<'EOF'
+int f(int x) { return x; }
+unsigned f(unsigned x) { return x; }
+EOF
+assert_prepare_error "overloaded names" 3 "$TMP_TEST/overloads.cpp" --spec "$CPP_SPEC"
+
+cat > "$TMP_TEST/cleanup.cpp" <<'EOF'
+struct Guard { ~Guard(); };
+void use(Guard);
+int f(int x) { use(Guard{}); return x; }
+EOF
+assert_prepare_error "temporary with destructor" 3 "$TMP_TEST/cleanup.cpp" --spec "$CPP_SPEC"
+
+cat > "$TMP_TEST/partial_reverse.cpp" <<'EOF'
+#include <algorithm>
+#include <vector>
+int first(std::vector<int>& a) {
+    std::reverse(a.begin(), a.begin());
+    return a[0];
+}
+EOF
+assert_prepare_error "partial reverse" 3 "$TMP_TEST/partial_reverse.cpp" --spec "$CPP_SPEC"
+
 # Integrity & soundness adversarial tests
 echo ""
 echo "=== Case: Reject sorry / custom axiom / tampered Generated.lean ==="

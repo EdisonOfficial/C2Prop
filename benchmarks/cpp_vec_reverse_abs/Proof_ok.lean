@@ -97,9 +97,9 @@ theorem verified : C2Prop.Generated.obligation := by
         hAdd)
   refine ⟨.i32 sumVal, _,
     ExecProgCall.call rfl rfl
-      (ExecProgStmt.seqNormal hRevStmt
-        (ExecProgStmt.seqNormal hPopStmt
-          (ExecProgStmt.seqNormal hDeclHead hRet)))
+      (ExecProgStmt.seqNormal
+        (ExecProgStmt.seqNormal (ExecProgStmt.seqNormal hRevStmt hPopStmt) hDeclHead)
+        hRet)
       rfl, ?_⟩
   change sumVal.toInt = vec_reverse_absSpec a
   simp only [sumVal, vec_reverse_absSpec, hLen2, ↓reduceDIte]

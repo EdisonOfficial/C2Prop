@@ -23,8 +23,8 @@ private theorem gcd_body_exec : ∀ (m : Nat) (a b : I32),
     b.toNat ≤ m → 0 ≤ a.toInt → 0 ≤ b.toInt →
     ∃ (out : I32) (cost : Nat),
       ExecProgStmt C2Prop.Generated.compiledProg [("a", .i32 a), ("b", .i32 b)]
-        (.ite (.cmp .eq (.var "b") (.litI32 (BitVec.ofInt 32 0)))
-              (.ret (.var "a"))
+        (.seq (.ite (.cmp .eq (.var "b") (.litI32 (BitVec.ofInt 32 0)))
+                    (.ret (.var "a")) .skip)
               (.ret (.call "rec_gcd" [(.var "b"), (.bin .mod (.var "a") (.var "b"))])))
         (.returned (.i32 out)) cost ∧
       out.toInt = (Nat.gcd a.toNat b.toNat : Int) := by
@@ -36,10 +36,10 @@ private theorem gcd_body_exec : ∀ (m : Nat) (a b : I32),
     have hbI : b.toInt = 0 := by rw [i32_toInt_eq_toNat b hb, hb0]; rfl
     have hCmp : evalProgCmpOp .eq (.i32 b) (.i32 (BitVec.ofInt 32 0)) = .ok (boolToI32 true) := by
       simp [evalProgCmpOp, evalCmpOpAll, hbI]
-    refine ⟨a, _, ExecProgStmt.iteTrue
+    refine ⟨a, _, ExecProgStmt.seqReturn (ExecProgStmt.iteTrue
       (EvalProgExpr.cmp (EvalProgExpr.var (by simp [Env.lookup])) EvalProgExpr.litI32 hCmp)
       (by decide)
-      (ExecProgStmt.ret (EvalProgExpr.var (by simp [Env.lookup]))), ?_⟩
+      (ExecProgStmt.ret (EvalProgExpr.var (by simp [Env.lookup])))), ?_⟩
     rw [hb0, Nat.gcd_zero_right, i32_toInt_eq_toNat a ha]
   | succ m ih =>
     intro a b hbm ha hb
@@ -47,10 +47,10 @@ private theorem gcd_body_exec : ∀ (m : Nat) (a b : I32),
     · have hbI : b.toInt = 0 := by rw [i32_toInt_eq_toNat b hb, hb0]; rfl
       have hCmp : evalProgCmpOp .eq (.i32 b) (.i32 (BitVec.ofInt 32 0)) = .ok (boolToI32 true) := by
         simp [evalProgCmpOp, evalCmpOpAll, hbI]
-      refine ⟨a, _, ExecProgStmt.iteTrue
+      refine ⟨a, _, ExecProgStmt.seqReturn (ExecProgStmt.iteTrue
         (EvalProgExpr.cmp (EvalProgExpr.var (by simp [Env.lookup])) EvalProgExpr.litI32 hCmp)
         (by decide)
-        (ExecProgStmt.ret (EvalProgExpr.var (by simp [Env.lookup]))), ?_⟩
+        (ExecProgStmt.ret (EvalProgExpr.var (by simp [Env.lookup])))), ?_⟩
       rw [hb0, Nat.gcd_zero_right, i32_toInt_eq_toNat a ha]
     · have hbPos : 0 < b.toInt := by
         have := i32_toInt_eq_toNat b hb; omega
@@ -98,9 +98,10 @@ private theorem gcd_body_exec : ∀ (m : Nat) (a b : I32),
       have hCall : EvalProgExpr C2Prop.Generated.compiledProg [("a", .i32 a), ("b", .i32 b)]
           (.call "rec_gcd" [(.var "b"), (.bin .mod (.var "a") (.var "b"))]) (.i32 out) _ :=
         EvalProgExpr.call hArgs rfl rfl hRec rfl
-      refine ⟨out, _, ExecProgStmt.iteFalse
-        (EvalProgExpr.cmp (EvalProgExpr.var (by simp [Env.lookup])) EvalProgExpr.litI32 hCmp)
-        (by decide)
+      refine ⟨out, _, ExecProgStmt.seqNormal
+        (ExecProgStmt.iteFalse
+          (EvalProgExpr.cmp (EvalProgExpr.var (by simp [Env.lookup])) EvalProgExpr.litI32 hCmp)
+          (by decide) ExecProgStmt.skip)
         (ExecProgStmt.ret hCall), ?_⟩
       rw [hOutVal, hRemNat, Nat.gcd_comm a.toNat b.toNat, Nat.gcd_rec b.toNat a.toNat, Nat.gcd_comm]
 

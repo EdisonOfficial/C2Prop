@@ -36,16 +36,16 @@ private theorem mutual_exec : ∀ (k : Nat) (n : I32),
       simp [evalProgCmpOp, evalCmpOpAll, hInt0]
     exact ⟨
       ⟨_, ExecProgCall.call rfl rfl
-        (ExecProgStmt.iteTrue
+        (ExecProgStmt.seqReturn (ExecProgStmt.iteTrue
           (EvalProgExpr.cmp (EvalProgExpr.var (by simp [Env.lookup])) EvalProgExpr.litI32 hCmp)
           (by decide)
-          (ExecProgStmt.ret EvalProgExpr.litI32))
+          (ExecProgStmt.ret EvalProgExpr.litI32)))
         rfl⟩,
       ⟨_, ExecProgCall.call rfl rfl
-        (ExecProgStmt.iteTrue
+        (ExecProgStmt.seqReturn (ExecProgStmt.iteTrue
           (EvalProgExpr.cmp (EvalProgExpr.var (by simp [Env.lookup])) EvalProgExpr.litI32 hCmp)
           (by decide)
-          (ExecProgStmt.ret EvalProgExpr.litI32))
+          (ExecProgStmt.ret EvalProgExpr.litI32)))
         rfl⟩
     ⟩
   | succ k ih =>
@@ -83,9 +83,10 @@ private theorem mutual_exec : ∀ (k : Nat) (n : I32),
         have hCall := EvalProgExpr.call hArgs hLk hBind hBody hRet
         rw [← hOddVal]
         exact ⟨_, ExecProgCall.call rfl rfl
-          (ExecProgStmt.iteFalse
-            (EvalProgExpr.cmp (EvalProgExpr.var (by simp [Env.lookup])) EvalProgExpr.litI32 hCmp)
-            (by decide)
+          (ExecProgStmt.seqNormal
+            (ExecProgStmt.iteFalse
+              (EvalProgExpr.cmp (EvalProgExpr.var (by simp [Env.lookup])) EvalProgExpr.litI32 hCmp)
+              (by decide) ExecProgStmt.skip)
             (ExecProgStmt.ret hCall))
           rfl⟩
     · cases hEven with
@@ -93,9 +94,10 @@ private theorem mutual_exec : ∀ (k : Nat) (n : I32),
         have hCall := EvalProgExpr.call hArgs hLk hBind hBody hRet
         rw [← hEvenVal]
         exact ⟨_, ExecProgCall.call rfl rfl
-          (ExecProgStmt.iteFalse
-            (EvalProgExpr.cmp (EvalProgExpr.var (by simp [Env.lookup])) EvalProgExpr.litI32 hCmp)
-            (by decide)
+          (ExecProgStmt.seqNormal
+            (ExecProgStmt.iteFalse
+              (EvalProgExpr.cmp (EvalProgExpr.var (by simp [Env.lookup])) EvalProgExpr.litI32 hCmp)
+              (by decide) ExecProgStmt.skip)
             (ExecProgStmt.ret hCall))
           rfl⟩
 

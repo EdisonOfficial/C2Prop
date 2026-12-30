@@ -19,7 +19,7 @@ bool isCppSource(const std::string& path) {
 void printUsage() {
     std::cerr << "C2Prop (Phase 1) - Formal Verification Framework\n"
               << "Usage:\n"
-              << "  c2prop prepare <source.c> --spec <Spec.lean> [--out <bundle_dir>] [--lean-lib <dir>]\n"
+              << "  c2prop prepare <source.c|source.cpp> --spec <Spec.lean> [--entry <cpp_function>] [--out <bundle_dir>] [--lean-lib <dir>]\n"
               << "  c2prop opt-prepare <orig.c> <opt.c> --spec <Spec.lean> [--out <bundle_dir>] [--lean-lib <dir>]\n"
               << "  c2prop check <Proof.lean> [--bundle <bundle_dir>] [--lean-lib <dir>]\n";
 }
@@ -50,6 +50,7 @@ int main(int argc, char** argv) {
         }
         std::string sourcePath = argv[2];
         std::string specPath;
+        std::string entryName;
         std::string outDir = "c2prop_bundle";
         std::string leanLibDir = (repoRoot / "lean").string();
 
@@ -57,6 +58,12 @@ int main(int argc, char** argv) {
             std::string arg = argv[i];
             if (arg == "--spec" && i + 1 < argc) {
                 specPath = argv[++i];
+            } else if (arg == "--entry" && i + 1 < argc) {
+                if (!isCppSource(sourcePath) || !entryName.empty() || !*argv[i + 1]) {
+                    std::cerr << "Error: --entry expects one C++ function name\n";
+                    return 2;
+                }
+                entryName = argv[++i];
             } else if (arg == "--out" && i + 1 < argc) {
                 outDir = argv[++i];
             } else if (arg == "--lean-lib" && i + 1 < argc) {
@@ -85,6 +92,7 @@ int main(int argc, char** argv) {
                 std::cout << "STATUS: UNKNOWN\n";
                 return 1;
             }
+            fe.program.entryName = entryName;
             auto cr = c2prop::prepareCppBundle(fe.program, sourcePath, specPath, leanLibDir, outDir);
             if (!cr.ok) {
                 std::cerr << "ERROR: " << cr.errorMessage << "\n";

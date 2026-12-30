@@ -68,7 +68,7 @@ C2Prop/
 ├── verifier/
 │   ├── Verifier.{hpp,cpp}         # C++ 验证器封装
 │   ├── verify_proof.sh            # 隔离 Lean 内核校验脚本
-│   ├── run_benchmark.sh           # C11 / OI / 等价性回归基准脚本（36 个用例）
+│   ├── run_benchmark.sh           # C11 / C++17 / OI / 等价性回归（41 个用例）
 │   └── run_cpp_unit_tests.sh      # C++20 代码生成单元测试脚本
 ├── tests/
 │   ├── run_tests.sh               # 端到端测试脚本
@@ -82,21 +82,21 @@ C2Prop/
 
 测试环境为 Debian 13（x86_64）、GCC 14.2.0、Clang 19.1.7 和 Lean 4.37.1。
 
-- **C++20 代码生成单元测试**通过 5/5 组，覆盖 `opt-prepare` 的语义等价命题。编译选项为 `-Wall -Wextra -Wpedantic -Werror`。
-- **端到端测试**通过 26/26 项，覆盖验证结果、退出码、生成结果的可复现性和证明包完整性。
-- **C11 / OI 与等价性回归**的 36/36 个用例均符合预期，其中 29 个 `VERIFIED`、6 个 `REFUTED`、1 个 `UNSUPPORTED`。用例覆盖 10 个 OI 经典算法以及 `proofopt/sum_i32` 的正例和反例。
+- **C++20 代码生成单元测试**通过 5/5 组，覆盖多函数入口选择与 `opt-prepare` 的语义等价命题。编译选项为 `-Wall -Wextra -Wpedantic -Werror`。
+- **端到端测试**通过 38/38 项，覆盖规约匹配、入口歧义、向量区间、临时对象、验证结果、退出码、生成结果的可复现性和证明包完整性。
+- **完整回归**的 41/41 个用例均符合预期，其中 34 个 `VERIFIED`、6 个 `REFUTED`、1 个 `UNSUPPORTED`。用例覆盖 C11、5 个 C++17 样例、10 个 OI 经典算法以及 `proofopt/sum_i32` 的正例和反例。
 
-### 单独运行的 C++17 样例
+### C++17 回归样例
 
-以下 5 个样例与上述 36 个回归用例分别统计。逐项运行 `prepare`，成功生成证明包后再运行 `check`。其中 4 个样例在 `check` 阶段返回 `UNKNOWN`，1 个在 `prepare` 阶段返回 `UNSUPPORTED`。
+以下 5 个样例已纳入默认回归。单独运行 `bash verifier/run_benchmark.sh --cpp` 可以逐项查看 Lean 的判定和公理审计结果。
 
-| 样例 | 实测状态 | 诊断 |
-| --- | --- | --- |
-| [递归阶乘](benchmarks/cpp_rec_fact/) | `UNKNOWN` | 生成的函数体由 `if` 和后续 `return` 顺序组成，证明按 `if/else` 构造。 |
-| [递归最大公约数](benchmarks/cpp_rec_gcd/) | `UNKNOWN` | 生成的函数体同样包含两条顺序语句，证明按单个条件语句构造。 |
-| [奇偶互递归](benchmarks/cpp_mutual_rec/) | `UNKNOWN` | 前端以最后定义的 `is_odd` 为入口，规约提供的是 `is_evenSpec`。 |
-| [向量交换与追加](benchmarks/cpp_vec_ops/) | `UNSUPPORTED` | Clang 为 `a.push_back(hi - lo)` 生成 `ExprWithCleanups` 节点，前端在 `prepare` 阶段返回此状态。 |
-| [向量反转与绝对值](benchmarks/cpp_vec_reverse_abs/) | `UNKNOWN` | 生成的语句序列按左结合组织，证明按右结合构造。 |
+| 样例 | 验证入口 | 验证内容 | 实测状态 |
+| --- | --- | --- | --- |
+| [递归阶乘](benchmarks/cpp_rec_fact/) | `fact` | 在 0 到 12 的输入范围内，递归结果等于数学阶乘 | `VERIFIED` |
+| [递归最大公约数](benchmarks/cpp_rec_gcd/) | `rec_gcd` | 非负整数上的欧几里得递归结果等于 `Nat.gcd` | `VERIFIED` |
+| [奇偶互递归](benchmarks/cpp_mutual_rec/) | `is_even` | 在 0 到 1000 的输入范围内，偶数返回 1，奇数返回 0 | `VERIFIED` |
+| [向量交换与追加](benchmarks/cpp_vec_ops/) | `vec_minmax_swap` | 交换元素并追加最大值与最小值之差后，返回原长度加 1 | `VERIFIED` |
+| [向量反转与绝对值](benchmarks/cpp_vec_reverse_abs/) | `vec_reverse_abs` | 反转并移除末项后，返回原末项的绝对值与新长度之和 | `VERIFIED` |
 
 ## 构建与运行
 
@@ -116,5 +116,20 @@ bash verifier/run_cpp_unit_tests.sh
 bash tests/run_tests.sh
 bash verifier/run_benchmark.sh   # 端到端 prepare 需要环境安装 clang / clang++
 ```
+
+### 验证多函数 C++17 程序
+
+`prepare` 对 `.cpp`、`.cc` 和 `.cxx` 文件使用 Clang 的 C++17 前端。单函数程序直接使用该函数。多函数程序按 `Spec.lean` 中以 `def` 或 `abbrev` 声明的 `<函数名>Spec` 匹配入口。匹配唯一时自动选择，存在多个候选时用 `--entry` 指定。对应的 `<函数名>Pre` 会成为验证前提。
+
+例如，`mutual.cpp` 中的 `is_even` 和 `is_odd` 互相调用。`is_evenSpec` 选中 `is_even`，下面的命令显式指定同一入口。
+
+```bash
+example=benchmarks/cpp_mutual_rec
+build/c2prop prepare "$example/mutual.cpp" --spec "$example/Spec.lean" \
+  --entry is_even --out build/mutual
+build/c2prop check "$example/Proof_ok.lean" --bundle build/mutual
+```
+
+前端按函数名解析调用，向量反转支持同一容器的完整区间 `std::reverse(v.begin(), v.end())`。`prepare` 对同名重载定义、带析构副作用的临时对象语句以及部分区间反转返回 `UNSUPPORTED`。
 
 > 说明：`c2prop prepare` / `opt-prepare` 依赖 `clang` / `clang++` 导出 AST JSON；`c2prop check` 仅依赖 `lean` / `lake` / `jq` / `sha256sum`。底层 Lean 操作语义保留 `cost` 字段以兼容既有证明与后续扩展，但命题编译器当前仅生成正确性与语义等价性义务。

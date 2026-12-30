@@ -139,9 +139,18 @@ void testMultiFunctionEmit() {
     expectContains(lean, "(.call \"is_even\"", "call to is_even");
     expectContains(lean, "is_evenPre", "precondition reference");
     expectContains(lean, "is_evenSpec", "spec reference");
-    expectContains(lean, "C2Prop.ExecProgCall", "top-level call judgment");
-}
+    expectContains(lean, "C2Prop.ExecProgCall compiledProg \"is_even\"", "selected entry");
 
+    prog.entryName = "is_odd";
+    const auto odd = emitCppGeneratedLean(prog, "mutual.cpp", /*hasPre=*/false);
+    expectContains(odd, "C2Prop.ExecProgCall compiledProg \"is_odd\"", "alternate entry");
+    expectContains(odd, "is_oddSpec n", "alternate specification");
+    prog.entryName = "missing";
+    expectThrows([&] { (void)emitCppGeneratedLean(prog, "mutual.cpp", false); }, "unknown entry");
+    prog.entryName.clear();
+    expectThrows([&] { (void)emitCppGeneratedLean(prog, "mutual.cpp", false); }, "ambiguous entry");
+    expectThrows([] { (void)emitCppGeneratedLean({}, "empty.cpp", false); }, "empty program");
+}
 
 void testOptEquivalenceOnly() {
     FunctionAst origFn, optFn;

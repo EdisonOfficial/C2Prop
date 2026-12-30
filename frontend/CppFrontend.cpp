@@ -205,6 +205,22 @@ std::string getCalleeName(const JsonValue& callExpr) {
 using Scope = std::map<std::string, CTypeKind>;
 using FuncSigMap = std::map<std::string, CTypeKind>;
 
+// The vector operations in the IR refer to a named container, not a view
+// or a temporary returned by another call.
+std::string vectorReceiver(const JsonValue& call, const Scope& scope) {
+    const auto& member = stripAllWrappers(call.at("inner").asArray().at(0));
+    if (member.getStringOr("kind") == "MemberExpr" && member.hasKey("inner") &&
+        member.at("inner").asArray().size() == 1) {
+        const auto& object = stripAllWrappers(member.at("inner").asArray().front());
+        if (object.getStringOr("kind") == "DeclRefExpr") {
+            const auto name = object.at("referencedDecl").getStringOr("name");
+            auto it = scope.find(name);
+            if (it != scope.end() && isArrayType(it->second)) return name;
+        }
+    }
+    throw CppUnsupportedError("Expected a named vector for " + getCalleeName(call));
+}
+
 int64_t parseIntLiteralValue(const JsonValue& node) {
     std::string vs = node.getStringOr("value");
     if (vs.empty()) throw CppUnsupportedError("Empty integer literal");
@@ -352,13 +368,8 @@ std::unique_ptr<ExprAst> translateCppExpr(const JsonValue& rawNode,
     if (kind == "CXXMemberCallExpr") {
         const auto& inner = node.at("inner").asArray();
         std::string method = getCalleeName(node);
-        if (method == "size" && !inner.empty()) {
-            const JsonValue& memExpr = stripAllWrappers(inner[0]);
-            if (memExpr.hasKey("inner") && memExpr.at("inner").isArray() && !memExpr.at("inner").asArray().empty()) {
-                const JsonValue& obj = stripAllWrappers(memExpr.at("inner").asArray()[0]);
-                std::string arrName = obj.at("referencedDecl").getStringOr("name");
-                return ExprAst::makeVecSize(arrName);
-            }
+        if (method == "size" && inner.size() == 1) {
+            return ExprAst::makeVecSize(vectorReceiver(node, scope));
         }
         throw CppUnsupportedError("Unsupported C++ member call in expr: " + method);
     }
@@ -397,6 +408,16 @@ std::unique_ptr<StmtAst> translateCppStmt(const JsonValue& node,
                                           Scope& scope,
                                           const FuncSigMap& funcRets) {
     std::string kind = node.getStringOr("kind");
+
+    // Clang wraps calls such as v.push_back(x + y) for the temporary argument.
+    // Only transparent wrappers can be lowered to the enclosed statement.
+    if (kind == "ExprWithCleanups") {
+        if (node.getBoolOr("cleanupsHaveSideEffects") || !node.hasKey("inner") ||
+            !node.at("inner").isArray() || node.at("inner").asArray().size() != 1) {
+            throw CppUnsupportedError("Unsupported C++ temporary cleanup");
+        }
+        return translateCppStmt(node.at("inner").asArray().front(), scope, funcRets);
+    }
 
     if (kind == "NullStmt") return StmtAst::makeSkip();
 
@@ -568,13 +589,11 @@ std::unique_ptr<StmtAst> translateCppStmt(const JsonValue& node,
     if (kind == "CXXMemberCallExpr") {
         const auto& inner = node.at("inner").asArray();
         std::string method = getCalleeName(node);
-        const JsonValue& memExpr = stripAllWrappers(inner[0]);
-        std::string arrName = stripAllWrappers(memExpr.at("inner").asArray()[0]).at("referencedDecl").getStringOr("name");
         if (method == "push_back" && inner.size() == 2) {
-            return StmtAst::makeVecPush(arrName, translateCppExpr(inner[1], scope, funcRets));
+            return StmtAst::makeVecPush(vectorReceiver(node, scope), translateCppExpr(inner[1], scope, funcRets));
         }
         if (method == "pop_back" && inner.size() == 1) {
-            return StmtAst::makeVecPop(arrName);
+            return StmtAst::makeVecPop(vectorReceiver(node, scope));
         }
         throw CppUnsupportedError("Unsupported C++ member call stmt: " + method);
     }
@@ -610,11 +629,15 @@ std::unique_ptr<StmtAst> translateCppStmt(const JsonValue& node,
             throw CppUnsupportedError("Unsupported std::swap operands");
         }
         if (fn == "reverse" && inner.size() == 3) {
-            // std::reverse(v.begin(), v.end())
+            // vecReverse models the whole vector, so both endpoints matter.
             const JsonValue& beg = stripAllWrappers(inner[1]);
             if (beg.getStringOr("kind") == "CXXMemberCallExpr" && getCalleeName(beg) == "begin") {
-                const JsonValue& mem = stripAllWrappers(beg.at("inner").asArray()[0]);
-                std::string arrName = stripAllWrappers(mem.at("inner").asArray()[0]).at("referencedDecl").getStringOr("name");
+                const JsonValue& end = stripAllWrappers(inner[2]);
+                const auto arrName = vectorReceiver(beg, scope);
+                if (end.getStringOr("kind") != "CXXMemberCallExpr" || getCalleeName(end) != "end" ||
+                    vectorReceiver(end, scope) != arrName) {
+                    throw CppUnsupportedError("Expected std::reverse(v.begin(), v.end()) on one vector");
+                }
                 return StmtAst::makeVecReverse(arrName);
             }
         }
@@ -696,7 +719,9 @@ CppFrontendResult parseCppSourceWithClang(const std::string& sourcePath,
             if (!parseRetCppType(extractFuncRetType(getQualType(d)), retTy)) {
                 throw CppUnsupportedError("Unsupported C++ return type in " + name + ": " + getQualType(d));
             }
-            funcRets[name] = retTy;
+            if (!funcRets.emplace(name, retTy).second) {
+                throw CppUnsupportedError("Overloaded C++ function: " + name);
+            }
             funcDecls.push_back(&d);
         }
 
@@ -730,7 +755,6 @@ CppFrontendResult parseCppSourceWithClang(const std::string& sourcePath,
             }
             if (!bodyNode) continue;
             fn.body = translateCppStmt(*bodyNode, scope, funcRets);
-            res.program.entryName = fn.name; // last function is entry
             res.program.functions.push_back(std::move(fn));
         }
 
