@@ -10,6 +10,29 @@
 
 namespace c2prop {
 
+inline std::string jsonEscape(const std::string& s) {
+    std::string out;
+    for (char c : s) {
+        switch (c) {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default:
+                if (static_cast<unsigned char>(c) < 0x20) {
+                    constexpr char hex[] = "0123456789abcdef";
+                    out += "\\u00";
+                    out += hex[c >> 4];
+                    out += hex[c & 15];
+                } else {
+                    out.push_back(c);
+                }
+        }
+    }
+    return out;
+}
+
 struct JsonValue {
     using Array = std::vector<JsonValue>;
     using Object = std::map<std::string, JsonValue>;
@@ -58,11 +81,12 @@ struct JsonValue {
 
 class JsonParser {
 public:
-    explicit JsonParser(const std::string& input) : s_(input), pos_(0) {}
+    explicit JsonParser(const std::string& input, size_t maxDepth = SIZE_MAX)
+        : s_(input), pos_(0), maxDepth_(maxDepth) {}
 
     JsonValue parse() {
         skipWs();
-        JsonValue v = parseValue();
+        JsonValue v = parseValue(0);
         skipWs();
         if (pos_ != s_.size()) {
             throw std::runtime_error("Trailing characters in JSON input");
@@ -73,6 +97,7 @@ public:
 private:
     const std::string& s_;
     size_t pos_;
+    size_t maxDepth_;
 
     void skipWs() {
         while (pos_ < s_.size() && std::isspace(static_cast<unsigned char>(s_[pos_]))) {
@@ -98,11 +123,12 @@ private:
         pos_ += lit.size();
     }
 
-    JsonValue parseValue() {
+    JsonValue parseValue(size_t depth) {
+        if (depth > maxDepth_) throw std::runtime_error("JSON nesting limit exceeded");
         skipWs();
         char c = peek();
-        if (c == '{') return parseObject();
-        if (c == '[') return parseArray();
+        if (c == '{') return parseObject(depth + 1);
+        if (c == '[') return parseArray(depth + 1);
         if (c == '"') return JsonValue{parseString()};
         if (c == 't') { expect("true"); return JsonValue{true}; }
         if (c == 'f') { expect("false"); return JsonValue{false}; }
@@ -111,7 +137,7 @@ private:
         throw std::runtime_error(std::string("Unexpected JSON token: ") + c);
     }
 
-    JsonValue parseObject() {
+    JsonValue parseObject(size_t depth) {
         get(); // '{'
         JsonValue::Object obj;
         skipWs();
@@ -122,7 +148,7 @@ private:
             std::string key = parseString();
             skipWs();
             if (get() != ':') throw std::runtime_error("Expected ':' in JSON object");
-            JsonValue val = parseValue();
+            JsonValue val = parseValue(depth);
             obj.emplace(std::move(key), std::move(val));
             skipWs();
             char next = get();
@@ -132,13 +158,13 @@ private:
         return JsonValue{std::move(obj)};
     }
 
-    JsonValue parseArray() {
+    JsonValue parseArray(size_t depth) {
         get(); // '['
         JsonValue::Array arr;
         skipWs();
         if (peek() == ']') { get(); return JsonValue{std::move(arr)}; }
         while (true) {
-            arr.push_back(parseValue());
+            arr.push_back(parseValue(depth));
             skipWs();
             char next = get();
             if (next == ']') break;
@@ -153,6 +179,8 @@ private:
         while (true) {
             char c = get();
             if (c == '"') break;
+            if (static_cast<unsigned char>(c) < 0x20)
+                throw std::runtime_error("Unescaped control character in JSON string");
             if (c == '\\') {
                 char esc = get();
                 switch (esc) {

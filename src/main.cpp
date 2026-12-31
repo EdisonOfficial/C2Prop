@@ -1,6 +1,10 @@
 #include "../compiler/PropCompiler.hpp"
 #include "../frontend/ClangFrontend.hpp"
 #include "../verifier/Verifier.hpp"
+#ifdef C2PROP_ENABLE_PROVER
+#include "../prover/Prover.hpp"
+#include <optional>
+#endif
 
 #include <filesystem>
 #include <iostream>
@@ -17,9 +21,10 @@ bool isCppSource(const std::string& path) {
 }
 
 void printUsage() {
-    std::cerr << "C2Prop (Phase 1) - Formal Verification Framework\n"
+    std::cerr << "C2Prop - Formal Verification Framework\n"
               << "Usage:\n"
               << "  c2prop prepare <source.c|source.cpp> --spec <Spec.lean> [--entry <cpp_function>] [--out <bundle_dir>] [--lean-lib <dir>]\n"
+              << "  c2prop prove <source.c|source.cpp> --spec <Spec.lean> [--entry <cpp_function>] [--out <bundle_dir>] [--lean-lib <dir>]\n"
               << "  c2prop opt-prepare <orig.c> <opt.c> --spec <Spec.lean> [--out <bundle_dir>] [--lean-lib <dir>]\n"
               << "  c2prop check <Proof.lean> [--bundle <bundle_dir>] [--lean-lib <dir>]\n";
 }
@@ -43,7 +48,7 @@ int main(int argc, char** argv) {
     const fs::path repoRoot = defaultRepoRoot(argv[0]);
     const std::string cmd = argv[1];
 
-    if (cmd == "prepare") {
+    if (cmd == "prepare" || cmd == "prove") {
         if (argc < 3) {
             printUsage();
             return 2;
@@ -80,6 +85,32 @@ int main(int argc, char** argv) {
             return 2;
         }
 
+#ifdef C2PROP_ENABLE_PROVER
+        std::optional<c2prop::ApiClient> api;
+        if (cmd == "prove") {
+            try {
+                api.emplace(c2prop::ApiClient::fromEnvironment());
+                if (outDir.empty() || (fs::exists(outDir) &&
+                    (!fs::is_directory(outDir) || !fs::is_empty(outDir)))) {
+                    std::cerr << "Error: prove requires a new or empty --out directory\n";
+                    return 2;
+                }
+            } catch (const std::exception& e) {
+                std::cerr << "Error: " << e.what() << "\n";
+                return 2;
+            }
+        }
+        auto finish = [&] {
+            return api ? c2prop::prove(*api, repoRoot, outDir, leanLibDir) : 0;
+        };
+#else
+        if (cmd == "prove") {
+            std::cerr << "Error: build with -DC2PROP_ENABLE_PROVER=ON to enable prove\n";
+            return 2;
+        }
+        auto finish = [] { return 0; };
+#endif
+
         if (isCppSource(sourcePath)) {
             auto fe = c2prop::parseCppSourceWithClang(sourcePath);
             if (!fe.ok) {
@@ -103,7 +134,7 @@ int main(int argc, char** argv) {
             std::cout << "GENERATED: " << cr.generatedLeanPath << "\n";
             std::cout << "MANIFEST: " << cr.manifestPath << "\n";
             std::cout << "LANG: C++17\nFUNCTIONS: " << fe.program.functions.size() << "\n";
-            return 0;
+            return finish();
         }
         auto fe = c2prop::parseCSourceWithClang(sourcePath);
         if (!fe.ok) {
@@ -130,7 +161,7 @@ int main(int argc, char** argv) {
         std::cout << "TARGET: " << fe.function.target.targetTriple
                   << " (" << fe.function.target.cStandard
                   << ", unsigned int = " << fe.function.target.unsignedIntBits << "-bit)\n";
-        return 0;
+        return finish();
     }
 
     if (cmd == "opt-prepare") {

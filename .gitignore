@@ -12,6 +12,7 @@ lean/.lake/
 *.trace
 
 # Temporary bundles & logs
+/c2prop_bundle/
 /tmp/
 *.log
 *.tmp

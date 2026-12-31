@@ -28,7 +28,7 @@ flowchart TD
     end
 
     subgraph UNTRUSTED["不可信求解层"]
-        SOLVER["人 / AI Agent"]
+        SOLVER["人 / c2prop prove / AI Agent"]
         PROOF["Proof.lean"]
     end
 
@@ -60,11 +60,15 @@ flowchart TD
 ```text
 C2Prop/
 ├── CMakeLists.txt
-├── src/main.cpp                   # CLI 入口（prepare / opt-prepare / check）
+├── src/main.cpp                   # CLI 入口（prepare / opt-prepare / prove / check）
 ├── frontend/                      # Clang AST 前端与统一 IR（Ast.hpp / Json.hpp）
 │   ├── ClangFrontend.{hpp,cpp}    # C11 前端
 │   └── CppFrontend.cpp            # C++17 OI/CP 多函数前端
 ├── compiler/PropCompiler.{hpp,cpp} # Lean 4 命题编译器与 Schema 3.2 manifest
+├── prover/                        # 可选的 API 证明生成模块
+│   ├── ApiClient.{hpp,cpp}        # libcurl 请求与响应解析
+│   ├── Prover.{hpp,cpp}           # 证明上下文、候选提取与验证
+│   └── check_candidate.sh         # 隔离模型代码后运行独立验证器
 ├── verifier/
 │   ├── Verifier.{hpp,cpp}         # C++ 验证器封装
 │   ├── verify_proof.sh            # 隔离 Lean 内核校验脚本
@@ -74,6 +78,7 @@ C2Prop/
 │   ├── run_tests.sh               # 端到端测试脚本
 │   ├── SpecChecks.lean            # 算法规约的正例、反例与边界性质
 │   ├── ArraySpecChecks.lean       # 查找与最大值规约的独立性质证明
+│   ├── test_prover.mjs            # 可选模块的本地 HTTP 集成测试
 │   ├── test_cpp_codegen.cpp       # C++20 代码生成单元测试（6 组套件）
 │   └── test_cpp_runtime.cpp       # 原生 C++17 引用与容器行为对照
 ├── lean/                          # Lean 4.37.1 语义库（零 Mathlib）
@@ -87,6 +92,7 @@ C2Prop/
 
 - **C++20 代码生成单元测试**通过 6/6 组，覆盖布尔转换、引用别名、后置条件、多函数入口选择与 `opt-prepare` 的语义等价命题。编译选项为 `-Wall -Wextra -Wpedantic -Werror`。
 - **端到端测试**通过 56/56 项，覆盖算法规约正反例、原生 C++17 行为、规约匹配、声明解析、求值顺序、向量区间、临时对象、验证结果、退出码、生成结果的可复现性和证明包完整性。
+- **可选 API 模块**通过 18/18 项本地集成测试，覆盖单次请求、流式输出、C++ 入口选择、证明与反证、错误响应和超时。模拟服务提供候选代码，Lean 实际验证证明。
 - **全仓回归**的 48/48 个用例均符合预期，其中 40 个 `VERIFIED`、7 个 `REFUTED`、1 个 `UNSUPPORTED`。用例覆盖 C11、12 个 C++17 样例、10 个 OI 经典算法以及 `proofopt/sum_i32` 的正例和反例。
 
 ### 算法规约与反例
@@ -146,6 +152,49 @@ bash verifier/run_cpp_unit_tests.sh
 bash tests/run_tests.sh
 bash verifier/run_benchmark.sh   # 端到端 prepare 需要环境安装 clang / clang++
 ```
+
+### 一次 API 调用生成证明
+
+`prove` 复用 `prepare` 的 C11 / C++17 前端和 `--entry` 入口选择。模型提供候选 `Proof.lean`，本地验证器检查命题、执行语义和公理，决定最终结果。
+
+默认构建保留原有依赖。启用此功能需要 libcurl 开发文件。自动验证在 Linux 上使用 Bubblewrap 隔离模型生成的代码，运行环境需允许创建用户命名空间。以 Debian 为例，额外安装 `libcurl4-openssl-dev` 和 `bubblewrap`，并预先安装项目指定的 Lean 工具链。
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DC2PROP_ENABLE_PROVER=ON
+cmake --build build -j
+
+export C2PROP_BASE_URL="https://api.example.com/v1"
+export C2PROP_MODEL="your-model"
+read -rsp 'API key ' C2PROP_API_KEY
+echo
+export C2PROP_API_KEY
+build/c2prop prove benchmarks/add_u32/add_ok.c \
+  --spec benchmarks/add_u32/Spec.lean --out build/add-proof
+unset C2PROP_API_KEY
+```
+
+将示例地址和模型名替换为服务商提供的值。使用 Responses 协议时，在运行前加上 `export C2PROP_API_FORMAT=responses`。密钥使用 Bearer 认证。基础地址支持 HTTPS，本地测试可用回环地址的 HTTP 服务。
+
+| 环境变量 | 用途 |
+| --- | --- |
+| `C2PROP_BASE_URL` | 必填，填入含版本前缀的 API 基础地址 |
+| `C2PROP_API_KEY` | 必填，进程从环境读取，随后从子进程环境移除 |
+| `C2PROP_MODEL` | 必填，服务商提供的模型 ID |
+| `C2PROP_API_FORMAT` | 默认 `chat`，调用 `/chat/completions`。设为 `responses` 则调用 `/responses`，请求流式返回并等待完成事件 |
+| `C2PROP_TIMEOUT_SECONDS` | 单次请求超时，默认 180 秒，范围为 1 至 600 秒 |
+
+**发送内容**包括 `Generated.lean`（含文件名和程序表示）、`Spec.lean` 全文、Lean 版本、相关语义定义和基础引理。使用外部服务前请确认这些内容适合共享。每次执行只发起一次生成请求。
+
+**输出**默认保存到 `c2prop_bundle/`。使用新目录或空目录，便于保留每次结果。模型可返回纯 Lean 代码或一个 Markdown 代码块。取得候选后，即使验证失败也保留 `Proof.lean`，诊断保存在 `diagnostics.txt`。自动验证使用只读输入、私有临时目录和隔离网络，限时 300 秒。
+
+| 结果 | 退出码 |
+| --- | --- |
+| `VERIFIED` 或 `REFUTED` | 0 |
+| `UNKNOWN`，包括接口错误、超时和候选验证失败 | 1 |
+| 命令参数或环境配置错误 | 2 |
+| `UNSUPPORTED`，前端遇到尚未建模的特性 | 3 |
+
+可用 `node tests/test_prover.mjs` 运行本地模拟服务测试。测试使用 Node.js 18 或更高版本的内置模块，配合实际的 Lean 验证器，凭据和模型响应都由测试提供。
 
 ### 验证多函数 C++17 程序
 

@@ -1,4 +1,5 @@
 #include "PropCompiler.hpp"
+#include "../frontend/Json.hpp"
 
 #include <cctype>
 #include <cstdio>
@@ -59,21 +60,6 @@ std::string sha256File(const fs::path& p) {
         throw std::runtime_error("sha256sum failed for " + p.string());
     }
     return out.substr(0, 64);
-}
-
-std::string jsonEscape(const std::string& s) {
-    std::string out;
-    for (char c : s) {
-        switch (c) {
-            case '"': out += "\\\""; break;
-            case '\\': out += "\\\\"; break;
-            case '\n': out += "\\n"; break;
-            case '\r': out += "\\r"; break;
-            case '\t': out += "\\t"; break;
-            default: out.push_back(c); break;
-        }
-    }
-    return out;
 }
 
 bool specDefines(const std::string& specContent, const std::string& defName) {
