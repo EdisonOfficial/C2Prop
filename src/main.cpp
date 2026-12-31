@@ -3,7 +3,10 @@
 #include "../verifier/Verifier.hpp"
 #ifdef C2PROP_ENABLE_PROVER
 #include "../prover/Prover.hpp"
+#include <charconv>
+#include <cstdlib>
 #include <optional>
+#include <string_view>
 #endif
 
 #include <filesystem>
@@ -24,7 +27,8 @@ void printUsage() {
     std::cerr << "C2Prop - Formal Verification Framework\n"
               << "Usage:\n"
               << "  c2prop prepare <source.c|source.cpp> --spec <Spec.lean> [--entry <cpp_function>] [--out <bundle_dir>] [--lean-lib <dir>]\n"
-              << "  c2prop prove <source.c|source.cpp> --spec <Spec.lean> [--entry <cpp_function>] [--out <bundle_dir>] [--lean-lib <dir>]\n"
+              << "  c2prop prove <source.c|source.cpp> --spec <Spec.lean> [--entry <cpp_function>] [--out <bundle_dir>] [--lean-lib <dir>] [--max-repairs <N>]\n"
+              << "    --max-repairs overrides C2PROP_MAX_REPAIRS (default 2, 0 for one request)\n"
               << "  c2prop opt-prepare <orig.c> <opt.c> --spec <Spec.lean> [--out <bundle_dir>] [--lean-lib <dir>]\n"
               << "  c2prop check <Proof.lean> [--bundle <bundle_dir>] [--lean-lib <dir>]\n";
 }
@@ -56,6 +60,7 @@ int main(int argc, char** argv) {
         std::string sourcePath = argv[2];
         std::string specPath;
         std::string entryName;
+        const char* repairLimit = nullptr;
         std::string outDir = "c2prop_bundle";
         std::string leanLibDir = (repoRoot / "lean").string();
 
@@ -69,6 +74,8 @@ int main(int argc, char** argv) {
                     return 2;
                 }
                 entryName = argv[++i];
+            } else if (cmd == "prove" && arg == "--max-repairs" && i + 1 < argc && !repairLimit) {
+                repairLimit = argv[++i];
             } else if (arg == "--out" && i + 1 < argc) {
                 outDir = argv[++i];
             } else if (arg == "--lean-lib" && i + 1 < argc) {
@@ -87,7 +94,17 @@ int main(int argc, char** argv) {
 
 #ifdef C2PROP_ENABLE_PROVER
         std::optional<c2prop::ApiClient> api;
+        unsigned maxRepairs = 2;
         if (cmd == "prove") {
+            if (!repairLimit) repairLimit = std::getenv("C2PROP_MAX_REPAIRS");
+            if (repairLimit) {
+                const auto end = repairLimit + std::string_view(repairLimit).size();
+                const auto [ptr, err] = std::from_chars(repairLimit, end, maxRepairs);
+                if (err != std::errc{} || ptr != end) {
+                    std::cerr << "Error: --max-repairs or C2PROP_MAX_REPAIRS must be a nonnegative integer\n";
+                    return 2;
+                }
+            }
             try {
                 api.emplace(c2prop::ApiClient::fromEnvironment());
                 if (outDir.empty() || (fs::exists(outDir) &&
@@ -101,7 +118,7 @@ int main(int argc, char** argv) {
             }
         }
         auto finish = [&] {
-            return api ? c2prop::prove(*api, repoRoot, outDir, leanLibDir) : 0;
+            return api ? c2prop::prove(*api, repoRoot, outDir, leanLibDir, maxRepairs) : 0;
         };
 #else
         if (cmd == "prove") {

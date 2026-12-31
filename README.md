@@ -67,7 +67,8 @@ C2Prop/
 ├── compiler/PropCompiler.{hpp,cpp} # Lean 4 命题编译器与 Schema 3.2 manifest
 ├── prover/                        # 可选的 API 证明生成模块
 │   ├── ApiClient.{hpp,cpp}        # libcurl 请求与响应解析
-│   ├── Prover.{hpp,cpp}           # 证明上下文、候选提取与验证
+│   ├── Prover.{hpp,cpp}           # 证明上下文、诊断反馈与逐轮验证
+│   ├── ProofText.{hpp,cpp}        # 提取 Lean 源码、按行号应用修正
 │   └── check_candidate.sh         # 隔离模型代码后运行独立验证器
 ├── verifier/
 │   ├── Verifier.{hpp,cpp}         # C++ 验证器封装
@@ -92,7 +93,7 @@ C2Prop/
 
 - **C++20 代码生成单元测试**通过 6/6 组，覆盖布尔转换、引用别名、后置条件、多函数入口选择与 `opt-prepare` 的语义等价命题。编译选项为 `-Wall -Wextra -Wpedantic -Werror`。
 - **端到端测试**通过 56/56 项，覆盖算法规约正反例、原生 C++17 行为、规约匹配、声明解析、求值顺序、向量区间、临时对象、验证结果、退出码、生成结果的可复现性和证明包完整性。
-- **可选 API 模块**通过 18/18 项本地集成测试，覆盖单次请求、流式输出、C++ 入口选择、证明与反证、错误响应和超时。模拟服务提供候选代码，Lean 实际验证证明。
+- **可选 API 模块**通过 50/50 项本地集成测试，覆盖纠错次数与提前停止、逐轮诊断反馈、行号替换、完整文件修正、流式输出、C++ 入口选择、证明与反证、错误响应和超时。模拟服务提供候选代码，Lean 实际验证证明。
 - **全仓回归**的 48/48 个用例均符合预期，其中 40 个 `VERIFIED`、7 个 `REFUTED`、1 个 `UNSUPPORTED`。用例覆盖 C11、12 个 C++17 样例、10 个 OI 经典算法以及 `proofopt/sum_i32` 的正例和反例。
 
 ### 算法规约与反例
@@ -153,9 +154,11 @@ bash tests/run_tests.sh
 bash verifier/run_benchmark.sh   # 端到端 prepare 需要环境安装 clang / clang++
 ```
 
-### 一次 API 调用生成证明
+### 使用 API 生成证明与自动纠错
 
-`prove` 复用 `prepare` 的 C11 / C++17 前端和 `--entry` 入口选择。模型提供候选 `Proof.lean`，本地验证器检查命题、执行语义和公理，决定最终结果。
+`prove` 复用 `prepare` 的 C11 / C++17 前端和 `--entry` 入口选择。首次生成后，独立验证器逐轮检查完整的 `Proof.lean`。验证通过即停止，包括证明成立的 `VERIFIED` 和反证成立的 `REFUTED`。
+
+**默认最多纠错 2 次**，加上首次生成，最多调用 3 次 API。用 `--max-repairs N` 指定本次纠错上限，取值为非负整数。设为 `0` 时只生成一次。命令行优先于环境变量 `C2PROP_MAX_REPAIRS`。
 
 默认构建保留原有依赖。启用此功能需要 libcurl 开发文件。自动验证在 Linux 上使用 Bubblewrap 隔离模型生成的代码，运行环境需允许创建用户命名空间。以 Debian 为例，额外安装 `libcurl4-openssl-dev` 和 `bubblewrap`，并预先安装项目指定的 Lean 工具链。
 
@@ -169,7 +172,7 @@ read -rsp 'API key ' C2PROP_API_KEY
 echo
 export C2PROP_API_KEY
 build/c2prop prove benchmarks/add_u32/add_ok.c \
-  --spec benchmarks/add_u32/Spec.lean --out build/add-proof
+  --spec benchmarks/add_u32/Spec.lean --out build/add-proof --max-repairs 2
 unset C2PROP_API_KEY
 ```
 
@@ -181,11 +184,16 @@ unset C2PROP_API_KEY
 | `C2PROP_API_KEY` | 必填，进程从环境读取，随后从子进程环境移除 |
 | `C2PROP_MODEL` | 必填，服务商提供的模型 ID |
 | `C2PROP_API_FORMAT` | 默认 `chat`，调用 `/chat/completions`。设为 `responses` 则调用 `/responses`，请求流式返回并等待完成事件 |
-| `C2PROP_TIMEOUT_SECONDS` | 单次请求超时，默认 180 秒，范围为 1 至 600 秒 |
+| `C2PROP_MAX_REPAIRS` | 首次生成后的最大纠错次数，默认 2 |
+| `C2PROP_TIMEOUT_SECONDS` | 单次请求超时，默认 180 秒，范围为 1 至 600 秒。Dijkstra 等较长证明可设为 600 秒 |
 
-**发送内容**包括 `Generated.lean`（含文件名和程序表示）、`Spec.lean` 全文、Lean 版本、相关语义定义和基础引理。使用外部服务前请确认这些内容适合共享。每次执行只发起一次生成请求。
+**发送内容**包括 `Generated.lean`（含文件名和程序表示）、`Spec.lean` 全文、Lean 版本、相关语义定义和基础引理。纠错时还会发送上一轮带行号的证明和验证诊断（最多 64 KiB）。使用外部服务前请确认这些内容适合共享。每轮请求均可能计费。
 
-**输出**默认保存到 `c2prop_bundle/`。使用新目录或空目录，便于保留每次结果。模型可返回纯 Lean 代码或一个 Markdown 代码块。取得候选后，即使验证失败也保留 `Proof.lean`，诊断保存在 `diagnostics.txt`。自动验证使用只读输入、私有临时目录和隔离网络，限时 300 秒。
+**纠错流程**只在验证器指出候选证明的问题且仍有剩余次数时继续。模型可返回完整 Lean 文件，或用 `<<<REPLACE FIRST LAST>>>` 和 `<<<END>>>` 包住替换内容。每个范围使用上一轮证明从 1 开始的行号，包含首尾两行。程序先检查所有范围，再一起应用到证明副本。每轮都使用相同的命题、规约和独立验证器，在只读输入、私有临时目录和隔离网络中验证，单轮限时 300 秒。
+
+**输出**默认保存到 `c2prop_bundle/`，也可用 `--out` 指定新目录或空目录。根目录中的 `Proof.lean` 是最近一次交给验证器的候选，`diagnostics.txt` 记录最终检查结果或出错原因。发起纠错前会将当轮证明和完整日志归档到 `attempts/0/`（首次生成）、`attempts/1/`（第一次纠错）等目录。`REPAIR: 1/2` 表示正在请求两次纠错中的第一次，最终判定由唯一的 `STATUS` 行给出。
+
+接口错误、超时、响应中断、修改范围无效或输入完整性检查失败时，程序停止并返回 `UNKNOWN`。Responses 协议允许最多 16 MiB 的传输数据以容纳流式事件，模型正文和每份证明各限 2 MiB。
 
 | 结果 | 退出码 |
 | --- | --- |

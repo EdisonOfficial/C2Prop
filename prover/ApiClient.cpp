@@ -49,13 +49,17 @@ void validateBase(const std::string& base) {
         throw std::runtime_error("C2PROP_BASE_URL requires HTTPS or loopback HTTP");
 }
 
-constexpr size_t maxResponse = 2 * 1024 * 1024;
+// A stream can carry thousands of event envelopes and several copies of the text.
+struct ResponseBuffer {
+    size_t limit;
+    std::string bytes;
+};
 
 size_t receive(char* bytes, size_t size, size_t count, void* opaque) noexcept {
-    auto& out = *static_cast<std::string*>(opaque);
-    if (size && count > (maxResponse - out.size()) / size) return 0;
+    auto& out = *static_cast<ResponseBuffer*>(opaque);
+    if (size && count > (out.limit - out.bytes.size()) / size) return 0;
     try {
-        out.append(bytes, size * count);
+        out.bytes.append(bytes, size * count);
         return size * count;
     } catch (...) {
         return 0;
@@ -161,7 +165,7 @@ std::string ApiClient::generate(const std::string& instructions, const std::stri
     Headers headers(curl_slist_append(nullptr, "Content-Type: application/json"), curl_slist_free_all);
     if (!headers || !curl_slist_append(headers.get(), ("Authorization: Bearer " + key_).c_str()))
         throw std::runtime_error("Could not construct HTTP headers");
-    std::string body;
+    ResponseBuffer body{responses_ ? 16 * 1024 * 1024 : maxTextBytes, {}};
     std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> http(curl_easy_init(), curl_easy_cleanup);
     if (!http) throw std::runtime_error("Could not create HTTP client");
     const auto set = [&](CURLoption opt, auto value) {
@@ -180,15 +184,16 @@ std::string ApiClient::generate(const std::string& instructions, const std::stri
     set(CURLOPT_WRITEDATA, &body);
 
     auto result = curl_easy_perform(http.get());
-    if (result == CURLE_WRITE_ERROR) throw std::runtime_error("API response too large (2 MiB limit)");
+    if (result == CURLE_WRITE_ERROR) throw std::runtime_error("API response too large");
     if (result != CURLE_OK)
         throw std::runtime_error(std::string("API request failed: ") + curl_easy_strerror(result));
     long status = 0;
     curl_easy_getinfo(http.get(), CURLINFO_RESPONSE_CODE, &status);
     if (status < 200 || status >= 300)
         throw std::runtime_error("API request failed: HTTP " + std::to_string(status));
-    auto text = extractText(body, responses_);
+    auto text = extractText(body.bytes, responses_);
     if (text.empty()) throw std::runtime_error("API returned no complete assistant text");
+    if (text.size() > maxTextBytes) throw std::runtime_error("Assistant text exceeds 2 MiB");
     if (key_.size() >= 8 && text.find(key_) != std::string::npos)
         throw std::runtime_error("API returned credential material");
     return text;

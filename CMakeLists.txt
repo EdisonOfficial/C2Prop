@@ -21,10 +21,10 @@ target_include_directories(c2prop PRIVATE
 
 target_compile_options(c2prop PRIVATE -Wall -Wextra -Wpedantic)
 
-option(C2PROP_ENABLE_PROVER "Enable one-shot API proof generation with libcurl" OFF)
+option(C2PROP_ENABLE_PROVER "Enable API proof generation and repair with libcurl" OFF)
 if(C2PROP_ENABLE_PROVER)
     find_package(CURL 7.62 REQUIRED)
-    target_sources(c2prop PRIVATE prover/ApiClient.cpp prover/Prover.cpp)
+    target_sources(c2prop PRIVATE prover/ApiClient.cpp prover/ProofText.cpp prover/Prover.cpp)
     target_link_libraries(c2prop PRIVATE CURL::libcurl)
     target_compile_definitions(c2prop PRIVATE C2PROP_ENABLE_PROVER=1)
 endif()
