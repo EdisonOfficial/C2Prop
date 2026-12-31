@@ -33,4 +33,5 @@ def heap_sift_downSpec (h : List C2Prop.I32) (n : C2Prop.I32) (_i : C2Prop.I32) 
     envOut.lookup "h" = some (.arrI32 h') ∧
     h'.length = h.length ∧
     List.Perm h' h ∧
+    h'.drop n.toNat = h.drop n.toNat ∧
     isMinHeap h' n.toNat

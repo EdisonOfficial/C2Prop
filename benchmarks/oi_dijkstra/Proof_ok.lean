@@ -233,6 +233,7 @@ private theorem init_loop_exec
                     ("n", .i32 n), ("src", .i32 src), ("inf", .i32 inf)])
           cost ∧
         dist'.length = lenDist ∧ vis'.length = lenVis ∧
+        dist'.drop n.toNat = dist.drop n.toNat ∧ vis'.drop n.toNat = vis.drop n.toNat ∧
         (∀ (k : Nat) (hk : k < dist'.length), k < n.toNat → dist'[k].toInt = inf.toInt) ∧
         (∀ (k : Nat) (hk : k < vis'.length), k < n.toNat → vis'[k].toInt = 0) := by
   have hnNat : n.toInt = (n.toNat : Int) := i32_toInt_eq_toNat n (by omega)
@@ -254,6 +255,7 @@ private theorem init_loop_exec
                     ("n", .i32 n), ("src", .i32 src), ("inf", .i32 inf)])
           cost ∧
         dist'.length = lenDist ∧ vis'.length = lenVis ∧
+        dist'.drop n.toNat = dist.drop n.toNat ∧ vis'.drop n.toNat = vis.drop n.toNat ∧
         (∀ (k : Nat) (hk : k < dist'.length), k < n.toNat → dist'[k].toInt = inf.toInt) ∧
         (∀ (k : Nat) (hk : k < vis'.length), k < n.toNat → vis'[k].toInt = 0) := by
     intro m
@@ -264,7 +266,7 @@ private theorem init_loop_exec
       exact ⟨dist, vis, i, _, ExecStmt.whileFalse
         (hCond := eval_i32_lt_false _ _ _ i n 1 1 (by simp [evalExpr, Env.lookup]) (by simp [evalExpr, Env.lookup]) (by omega))
         (hFalse := by simp [Val.isTruthy, boolToI32, isTruthy_bool_true, isTruthy_bool_false]),
-        hDL, hVL, fun k hk hkn => hD k hk (by omega), fun k hk hkn => hV k hk (by omega)⟩
+        hDL, hVL, rfl, rfl, fun k hk hkn => hD k hk (by omega), fun k hk hkn => hV k hk (by omega)⟩
     | succ m ih =>
       intro dist vis i hi0 hiN hm hDL hVL hD hV
       have hiNat : i.toInt = (i.toNat : Int) := i32_toInt_eq_toNat i hi0
@@ -331,14 +333,15 @@ private theorem init_loop_exec
         · have hk' : k < vis.length := by simpa [vis1] using hk
           rw [show vis1[k] = vis[k] from List.getElem_set_ne (by omega) _]
           exact hV k hk' (by omega)
-      obtain ⟨dist', vis', i', cost', hRest, hDL', hVL', hD', hV'⟩ :=
+      obtain ⟨dist', vis', i', cost', hRest, hDL', hVL', hDT, hVT, hD', hV'⟩ :=
         ih dist1 vis1 i1 (by omega) (by omega) (by omega) (by simp [dist1, hDL]) (by simp [vis1, hVL]) hD1 hV1
       exact ⟨dist', vis', i', _, ExecStmt.whileTrueNormal
         (hCond := eval_i32_lt_true _ _ _ i n 1 1 (by simp [evalExpr, Env.lookup]) (by simp [evalExpr, Env.lookup]) hlt)
         (hTrue := by simp [Val.isTruthy, boolToI32, isTruthy_bool_true, isTruthy_bool_false])
         (hBody := ExecStmt.seqNormal (ExecStmt.seqNormal hA1 hA2) hStep)
         (hRest := hRest),
-        hDL', hVL', hD', hV'⟩
+        hDL', hVL', hDT.trans (List.drop_set_of_lt (by omega)),
+        hVT.trans (List.drop_set_of_lt (by omega)), hD', hV'⟩
   exact hMeas (n.toInt - i.toInt).toNat dist vis i hi0 hiN rfl hDL hVL hD hV
 
 /-- Inner loop selecting unvisited vertex `u` with minimum `dist[u]`.
@@ -611,6 +614,59 @@ private theorem select_u_loop_exec
           (hBody := ExecStmt.seqNormal hIte (mkStep u)) (hRest := hRest), hRes1, hRes2⟩
   exact hMeas (n.toInt - i.toInt).toNat u i hi0 hiN rfl hU hNeg
 
+/-- A successful relaxation extends an actual walk, even if later relaxations
+    lower the label of its predecessor. -/
+private theorem realized_set {w dist : List I32} {n src u v : Nat} {inf : Int} {alt : I32}
+    (h : Dijkstra.Realized w n src inf dist)
+    (hu : u < n) (hv : v < n) (hd : u < dist.length) (hw : u * n + v < w.length)
+    (hfin : dist[u].toInt < inf) (hu0 : 0 ≤ dist[u].toInt)
+    (hw0 : 0 ≤ w[u * n + v].toInt)
+    (halt : alt.toInt = dist[u].toInt + w[u * n + v].toInt) :
+    Dijkstra.Realized w n src inf (dist.set v alt) := by
+  intro k hk hkn hlt
+  by_cases heq : v = k
+  · subst k
+    rw [List.getElem_set_self] at hlt ⊢
+    rw [halt]
+    exact .step (h u hd hu hfin) hu hv hw ⟨hw0, by omega⟩
+  · have hkd : k < dist.length := by simpa using hk
+    rw [show (dist.set v alt)[k] = dist[k] from List.getElem_set_ne heq _] at hlt ⊢
+    exact h k hkd hkn hlt
+
+/-- Relaxation bounds extend to every finite walk by induction on its edges.
+    A saturated prefix already costs at least inf, and weights are nonnegative. -/
+private theorem optimal_of_relaxed {w dist : List I32} {n src : Nat} {inf : Int}
+    (hlen : n ≤ dist.length) (hsrc : ∀ h : src < dist.length, dist[src].toInt = 0)
+    (hcap : ∀ v (hv : v < dist.length), v < n → 0 ≤ dist[v].toInt ∧ dist[v].toInt ≤ inf)
+    (hrel : ∀ u v (hu : u < dist.length) (hv : v < dist.length) (hw : u * n + v < w.length),
+      u < n → v < n → dist[u].toInt < inf → dist[v].toInt ≤ dist[u].toInt + w[u * n + v].toInt) :
+    Dijkstra.Optimal w n src inf dist := by
+  intro v hv d hvn path
+  induction path with
+  | start => exact Int.le_of_eq (hsrc hv)
+  | @step u v d _ hu hn hw weight ih =>
+    have hd : u < dist.length := by omega
+    have prev := ih hd hu
+    by_cases hfin : dist[u].toInt < inf
+    · have := hrel u v hd hv hw hu hn hfin
+      omega
+    · have := (hcap v hv hn).2
+      omega
+
+private theorem settled_of_final {dist vis : List I32} {n : Nat} {inf : Int}
+    (hflags : ∀ k (hk : k < vis.length), k < n → vis[k].toInt = 0 ∨ vis[k].toInt = 1)
+    (hsound : ∀ k (hv : k < vis.length) (hd : k < dist.length),
+      k < n → vis[k].toInt = 1 → dist[k].toInt < inf)
+    (hdone : ∀ k (hv : k < vis.length) (hd : k < dist.length),
+      k < n → dist[k].toInt < inf → vis[k].toInt = 1) :
+    Dijkstra.Settled n inf dist vis := by
+  intro k hd hv hn
+  split
+  · exact hdone k hv hd hn ‹_›
+  · have := hflags k hv hn
+    have := hsound k hv hd hn
+    omega
+
 /-- Relaxation loop for fixed vertex `u`:
     Environment shape: `extra ++ [("v", v), ("i", i1), ("u", u)] ++ mid ++ [("iter", iter), ...]`. -/
 private theorem relax_loop_exec
@@ -628,6 +684,7 @@ private theorem relax_loop_exec
       0 ≤ v.toInt → v.toInt ≤ n.toInt →
       (∀ (hu : u.toNat < dist.length), 0 ≤ dist[u.toNat].toInt ∧ dist[u.toNat].toInt < inf.toInt) →
       (∀ (k : Nat) (hk : k < dist.length), k < n.toNat → 0 ≤ dist[k].toInt ∧ dist[k].toInt ≤ inf.toInt) →
+      Dijkstra.Realized w n.toNat src.toNat inf.toInt dist →
       (∀ (k : Nat) (hk : k < dist.length) (hu : u.toNat < dist.length) (hw : u.toNat * n.toNat + k < w.length),
         k < v.toNat → dist[k].toInt ≤ dist[u.toNat].toInt + w[u.toNat * n.toNat + k].toInt) →
       ∃ (extra' : Env) (dist' : List I32) (v' : I32) (cost : Nat),
@@ -648,6 +705,7 @@ private theorem relax_loop_exec
           cost ∧
         dist'.length = lenDist ∧
         (∀ (k : Nat) (hk : k < dist'.length), k < n.toNat → 0 ≤ dist'[k].toInt ∧ dist'[k].toInt ≤ inf.toInt) ∧
+        Dijkstra.Realized w n.toNat src.toNat inf.toInt dist' ∧ dist'.drop n.toNat = dist.drop n.toNat ∧
         (∀ (k : Nat) (hk : k < dist'.length) (hk0 : k < dist.length), dist'[k].toInt ≤ dist[k].toInt) ∧
         (∀ (k : Nat) (hk : k < dist'.length) (hk0 : k < dist.length) (hu : u.toNat < dist.length),
           dist[k].toInt ≤ dist[u.toNat].toInt → dist'[k].toInt = dist[k].toInt) ∧
@@ -667,13 +725,14 @@ private theorem relax_loop_exec
         · simp at hp; rcases hp with h | h | h <;> simp [isLocalOrIter, isLocal, h]
       · right; exact hMid p hp
     · simp at hp; rcases hp with h | h <;> simp [isLocalOrIter, isLocal, h]
-  intro extra dist v hEx hDL hv0 hvN huB hDB hRelax
+  intro extra dist v hEx hDL hv0 hvN huB hDB hPaths hRelax
   have hMeas : ∀ m : Nat, ∀ (extra : Env) (dist : List I32) (v : I32),
       (∀ p ∈ extra, p.1 = "alt") →
       dist.length = lenDist →
       0 ≤ v.toInt → v.toInt ≤ n.toInt → (n.toInt - v.toInt).toNat = m →
       (∀ (hu : u.toNat < dist.length), 0 ≤ dist[u.toNat].toInt ∧ dist[u.toNat].toInt < inf.toInt) →
       (∀ (k : Nat) (hk : k < dist.length), k < n.toNat → 0 ≤ dist[k].toInt ∧ dist[k].toInt ≤ inf.toInt) →
+      Dijkstra.Realized w n.toNat src.toNat inf.toInt dist →
       (∀ (k : Nat) (hk : k < dist.length) (hu : u.toNat < dist.length) (hw : u.toNat * n.toNat + k < w.length),
         k < v.toNat → dist[k].toInt ≤ dist[u.toNat].toInt + w[u.toNat * n.toNat + k].toInt) →
       ∃ (extra' : Env) (dist' : List I32) (v' : I32) (cost : Nat),
@@ -694,6 +753,7 @@ private theorem relax_loop_exec
           cost ∧
         dist'.length = lenDist ∧
         (∀ (k : Nat) (hk : k < dist'.length), k < n.toNat → 0 ≤ dist'[k].toInt ∧ dist'[k].toInt ≤ inf.toInt) ∧
+        Dijkstra.Realized w n.toNat src.toNat inf.toInt dist' ∧ dist'.drop n.toNat = dist.drop n.toNat ∧
         (∀ (k : Nat) (hk : k < dist'.length) (hk0 : k < dist.length), dist'[k].toInt ≤ dist[k].toInt) ∧
         (∀ (k : Nat) (hk : k < dist'.length) (hk0 : k < dist.length) (hu : u.toNat < dist.length),
           dist[k].toInt ≤ dist[u.toNat].toInt → dist'[k].toInt = dist[k].toInt) ∧
@@ -704,7 +764,7 @@ private theorem relax_loop_exec
     intro m
     induction m with
     | zero =>
-      intro extra dist v hEx hDL hv0 hvN hm huB hDB hRelax
+      intro extra dist v hEx hDL hv0 hvN hm huB hDB hPaths hRelax
       have hNatEq : v.toNat = n.toNat := by have := i32_toInt_eq_toNat v hv0; omega
       let envCur := extra ++ [("v", .i32 v), ("i", .i32 i1), ("u", .i32 u)] ++ mid ++
         [("iter", .i32 iter), ("i", .i32 i0Init), ("w", .arrI32 w), ("dist", .arrI32 dist),
@@ -718,11 +778,11 @@ private theorem relax_loop_exec
       exact ⟨extra, dist, v, _, hEx, ExecStmt.whileFalse
         (hCond := eval_i32_lt_false envCur _ _ v n 1 1 (by simp [evalExpr, hLkV]) (by simp [evalExpr, hLkN]) (by omega))
         (hFalse := by simp [Val.isTruthy, boolToI32, isTruthy_bool_true, isTruthy_bool_false]),
-        hDL, hDB, fun _ _ _ => Int.le_refl _, fun _ _ _ _ _ => rfl,
+        hDL, hDB, hPaths, rfl, fun _ _ _ => Int.le_refl _, fun _ _ _ _ _ => rfl,
         fun _ _ _ _ h => h,
         fun k hk hu hw hkn => hRelax k hk hu hw (by omega)⟩
     | succ m ih =>
-      intro extra dist v hEx hDL hv0 hvN hm huB hDB hRelax
+      intro extra dist v hEx hDL hv0 hvN hm huB hDB hPaths hRelax
       have hvNat : v.toInt = (v.toNat : Int) := i32_toInt_eq_toNat v hv0
       have hlt : v.toInt < n.toInt := by omega
       have huDL : u.toNat < dist.length := by omega
@@ -914,15 +974,18 @@ private theorem relax_loop_exec
           · have hk' : k < dist.length := by simpa [dist1] using hk
             rw [show dist1[k] = dist[k] from List.getElem_set_ne (by omega) _]
             exact hRelax k hk' huDL hw (by omega)
-        obtain ⟨extra', dist', v', cost', hEx', hRest, hDL', hDB', hMono', hFix', hGeU', hRelax'⟩ :=
+        have hPaths1 : Dijkstra.Realized w n.toNat src.toNat inf.toInt dist1 :=
+          realized_set hPaths (by omega) (by omega) huDL hIdxLtW hUBound.2 hUBound.1 hWBound.1 halt_toInt
+        obtain ⟨extra', dist', v', cost', hEx', hRest, hDL', hDB', hPaths', hDT, hMono', hFix', hGeU', hRelax'⟩ :=
           ih extra1 dist1 v1 hEx1 hDL1 (by omega) (by omega) (by omega)
-            (fun hu => by rw [hdist1_u]; exact hUBound) hDB1 hRelax1
+            (fun hu => by rw [hdist1_u]; exact hUBound) hDB1 hPaths1 hRelax1
         refine ⟨extra', dist', v', _, hEx', ExecStmt.whileTrueNormal
           (hCond := eval_i32_lt_true envCur _ _ v n 1 1 (by simp [evalExpr, hLkV]) (by simp [evalExpr, hLkN]) hlt)
           (hTrue := by simp [Val.isTruthy, boolToI32, isTruthy_bool_true, isTruthy_bool_false])
           (hBody := ExecStmt.seqNormal (ExecStmt.seqNormal hDeclAlt hIte) (mkStep dist1))
           (hRest := hRest),
-          hDL', hDB', ?_, ?_, ?_, hRelax'⟩
+          hDL', hDB', hPaths', hDT.trans (List.drop_set_of_lt (by omega)),
+          ?_, ?_, ?_, hRelax'⟩
         · intro k hk hk0
           have hm1 := hMono' k hk (by simpa [dist1] using hk0)
           by_cases hkeq : v.toNat = k
@@ -950,15 +1013,15 @@ private theorem relax_loop_exec
           by_cases hkeq : v.toNat = k
           · subst hkeq; omega
           · exact hRelax k hk hu hw (by omega)
-        obtain ⟨extra', dist', v', cost', hEx', hRest, hDL', hDB', hMono', hFix', hGeU', hRelax'⟩ :=
-          ih extra1 dist v1 hEx1 hDL (by omega) (by omega) (by omega) huB hDB hRelax1
+        obtain ⟨extra', dist', v', cost', hEx', hRest, hDL', hDB', hPaths', hDT, hMono', hFix', hGeU', hRelax'⟩ :=
+          ih extra1 dist v1 hEx1 hDL (by omega) (by omega) (by omega) huB hDB hPaths hRelax1
         exact ⟨extra', dist', v', _, hEx', ExecStmt.whileTrueNormal
           (hCond := eval_i32_lt_true envCur _ _ v n 1 1 (by simp [evalExpr, hLkV]) (by simp [evalExpr, hLkN]) hlt)
           (hTrue := by simp [Val.isTruthy, boolToI32, isTruthy_bool_true, isTruthy_bool_false])
           (hBody := ExecStmt.seqNormal (ExecStmt.seqNormal hDeclAlt hIte) (mkStep dist))
           (hRest := hRest),
-          hDL', hDB', hMono', hFix', hGeU', hRelax'⟩
-  exact hMeas (n.toInt - v.toInt).toNat extra dist v hEx hDL hv0 hvN rfl huB hDB hRelax
+          hDL', hDB', hPaths', hDT, hMono', hFix', hGeU', hRelax'⟩
+  exact hMeas (n.toInt - v.toInt).toNat extra dist v hEx hDL hv0 hvN rfl huB hDB hPaths hRelax
 
 /-- Main outer loop of Dijkstra's algorithm.
     Environment shape: `mid ++ [("iter", iter), ("i", i0Init), w, dist, vis, n, src, inf]`. -/
@@ -977,6 +1040,7 @@ private theorem outer_loop_exec
       0 ≤ iter.toInt → iter.toInt ≤ n.toInt →
       (∀ h : src.toNat < dist.length, dist[src.toNat].toInt = 0) →
       (∀ (k : Nat) (hk : k < dist.length), k < n.toNat → 0 ≤ dist[k].toInt ∧ dist[k].toInt ≤ inf.toInt) →
+      Dijkstra.Realized w n.toNat src.toNat inf.toInt dist →
       (∀ (k : Nat) (hk : k < vis.length), k < n.toNat → vis[k].toInt = 0 ∨ vis[k].toInt = 1) →
       visCount vis n.toNat = iter.toNat →
       (∀ (p : Nat) (hpv : p < vis.length) (hpd : p < dist.length),
@@ -1022,17 +1086,21 @@ private theorem outer_loop_exec
         dist'.length = lenDist ∧ vis'.length = lenVis ∧
         (∀ h : src.toNat < dist'.length, dist'[src.toNat].toInt = 0) ∧
         (∀ (k : Nat) (hk : k < dist'.length), k < n.toNat → 0 ≤ dist'[k].toInt ∧ dist'[k].toInt ≤ inf.toInt) ∧
+        Dijkstra.Realized w n.toNat src.toNat inf.toInt dist' ∧
+        dist'.drop n.toNat = dist.drop n.toNat ∧ vis'.drop n.toNat = vis.drop n.toNat ∧
+        Dijkstra.Settled n.toNat inf.toInt dist' vis' ∧
         (∀ (p q : Nat) (hp : p < dist'.length) (hq : q < dist'.length) (hw : p * n.toNat + q < w.length),
           p < n.toNat → q < n.toNat → dist'[p].toInt < inf.toInt →
           dist'[q].toInt ≤ dist'[p].toInt + w[p * n.toNat + q].toInt) := by
   have hnNat : n.toInt = (n.toNat : Int) := i32_toInt_eq_toNat n (by omega)
-  intro mid dist vis iter hMid hDL hVL hIt0 hItN hSrcZ hDB hVB hCnt hVisInf hRel hVisMin
+  intro mid dist vis iter hMid hDL hVL hIt0 hItN hSrcZ hDB hPaths hVB hCnt hVisInf hRel hVisMin
   have hMeas : ∀ m : Nat, ∀ (mid : Env) (dist vis : List I32) (iter : I32),
       (∀ p ∈ mid, isLocal p.1) →
       dist.length = lenDist → vis.length = lenVis →
       0 ≤ iter.toInt → iter.toInt ≤ n.toInt → (n.toInt - iter.toInt).toNat = m →
       (∀ h : src.toNat < dist.length, dist[src.toNat].toInt = 0) →
       (∀ (k : Nat) (hk : k < dist.length), k < n.toNat → 0 ≤ dist[k].toInt ∧ dist[k].toInt ≤ inf.toInt) →
+      Dijkstra.Realized w n.toNat src.toNat inf.toInt dist →
       (∀ (k : Nat) (hk : k < vis.length), k < n.toNat → vis[k].toInt = 0 ∨ vis[k].toInt = 1) →
       visCount vis n.toNat = iter.toNat →
       (∀ (p : Nat) (hpv : p < vis.length) (hpd : p < dist.length),
@@ -1078,13 +1146,16 @@ private theorem outer_loop_exec
         dist'.length = lenDist ∧ vis'.length = lenVis ∧
         (∀ h : src.toNat < dist'.length, dist'[src.toNat].toInt = 0) ∧
         (∀ (k : Nat) (hk : k < dist'.length), k < n.toNat → 0 ≤ dist'[k].toInt ∧ dist'[k].toInt ≤ inf.toInt) ∧
+        Dijkstra.Realized w n.toNat src.toNat inf.toInt dist' ∧
+        dist'.drop n.toNat = dist.drop n.toNat ∧ vis'.drop n.toNat = vis.drop n.toNat ∧
+        Dijkstra.Settled n.toNat inf.toInt dist' vis' ∧
         (∀ (p q : Nat) (hp : p < dist'.length) (hq : q < dist'.length) (hw : p * n.toNat + q < w.length),
           p < n.toNat → q < n.toNat → dist'[p].toInt < inf.toInt →
           dist'[q].toInt ≤ dist'[p].toInt + w[p * n.toNat + q].toInt) := by
     intro m
     induction m with
     | zero =>
-      intro mid dist vis iter hMid hDL hVL hIt0 hItN hm hSrcZ hDB hVB hCnt _ hRel _
+      intro mid dist vis iter hMid hDL hVL hIt0 hItN hm hSrcZ hDB hPaths hVB hCnt hVisInf hRel _
       have hItNat : iter.toNat = n.toNat := by have := i32_toInt_eq_toNat iter hIt0; omega
       have hAllVis : ∀ (k : Nat) (hk : k < vis.length), k < n.toNat → vis[k].toInt = 1 :=
         visCount_eq_all_one vis n.toNat (by omega) (by rw [hCnt, hItNat])
@@ -1102,9 +1173,10 @@ private theorem outer_loop_exec
         (hCond := eval_i32_lt_false envCur _ _ iter n 1 1 (by simp [evalExpr, hLkIter]) (by simp [evalExpr, hLkN]) (by omega))
         (hFalse := by simp [Val.isTruthy, boolToI32, isTruthy_bool_true, isTruthy_bool_false]),
         hLkDist, hLkVis, hDL, hVL, hSrcZ, hDB,
+        hPaths, rfl, rfl, settled_of_final hVB hVisInf (fun k hv _ hk _ => hAllVis k hv hk),
         fun p q hp hq hw hpN hqN _ => hRel p q (by omega) hp hq hw hpN hqN (hAllVis p (by omega) hpN)⟩
     | succ m ih =>
-      intro mid dist vis iter hMid hDL hVL hIt0 hItN hm hSrcZ hDB hVB hCnt hVisInf hRel hVisMin
+      intro mid dist vis iter hMid hDL hVL hIt0 hItN hm hSrcZ hDB hPaths hVB hCnt hVisInf hRel hVisMin
       have hItNat : iter.toInt = (iter.toNat : Int) := i32_toInt_eq_toNat iter hIt0
       have hlt : iter.toInt < n.toInt := by omega
       let envCur := mid ++ [("iter", .i32 iter), ("i", .i32 i0Init), ("w", .arrI32 w), ("dist", .arrI32 dist),
@@ -1171,6 +1243,7 @@ private theorem outer_loop_exec
               (ExecStmt.seqBroke
                 (ExecStmt.seqNormal (ExecStmt.seqNormal hDeclU (ExecStmt.seqNormal hDeclI hSel)) hBrk)))),
           hLkDistS, hLkVisS, hDL, hVL, hSrcZ, hDB,
+          hPaths, rfl, rfl, settled_of_final hVB hVisInf (fun k hv _ hk _ => hAllVis k hv hk),
           fun p q hp hq hw hpN hqN _ => hRel p q (by omega) hp hq hw hpN hqN (hAllVis p (by omega) hpN)⟩
       · rcases hUProp.resolve_left hUm1 with ⟨hu0, huLtN, huVis0, huMin⟩
         have huNat : u.toInt = (u.toNat : Int) := i32_toInt_eq_toNat u hu0
@@ -1192,6 +1265,12 @@ private theorem outer_loop_exec
             ⟨_, eval_lor_true_r hEqUF hGeT⟩
           obtain ⟨cCond, hCondT⟩ := hCondT
           have hBrk := ExecStmt.iteTrue (f := .skip) hCondT (by simp [Val.isTruthy, boolToI32, isTruthy_bool_true, isTruthy_bool_false]) ExecStmt.brk
+          have hDone : ∀ k (hv : k < vis.length) (hd : k < dist.length),
+              k < n.toNat → dist[k].toInt < inf.toInt → vis[k].toInt = 1 := by
+            intro k hv hd hk hfin
+            rcases hVB k hv hk with h0 | h1
+            · have := huMin k hv hd huDL hk h0; omega
+            · exact h1
           refine ⟨envSel, dist, vis, _, ExecStmt.whileTrueBroke
             (hCond := eval_i32_lt_true envCur _ _ iter n 1 1 (by simp [evalExpr, hLkIter]) (by simp [evalExpr, hLkN]) hlt)
             (hTrue := by simp [Val.isTruthy, boolToI32, isTruthy_bool_true, isTruthy_bool_false])
@@ -1199,13 +1278,10 @@ private theorem outer_loop_exec
               (ExecStmt.seqBroke
                 (ExecStmt.seqBroke
                   (ExecStmt.seqNormal (ExecStmt.seqNormal hDeclU (ExecStmt.seqNormal hDeclI hSel)) hBrk)))),
-            hLkDistS, hLkVisS, hDL, hVL, hSrcZ, hDB, ?_⟩
+            hLkDistS, hLkVisS, hDL, hVL, hSrcZ, hDB, hPaths, rfl, rfl,
+            settled_of_final hVB hVisInf hDone, ?_⟩
           intro p q hp hq hw hpN hqN hpLtInf
-          have hpVis1 : vis[p].toInt = 1 := by
-            rcases hVB p (by omega) hpN with h0 | h1
-            · have := huMin p (by omega) hp huDL hpN h0; omega
-            · exact h1
-          exact hRel p q (by omega) hp hq hw hpN hqN hpVis1
+          exact hRel p q (by omega) hp hq hw hpN hqN (hDone p (by omega) hp hpN hpLtInf)
         · have hDistULtInf : dist[u.toNat].toInt < inf.toInt := by omega
           have hGeF := eval_i32_ge_false envSel (.index "dist" (.var "u")) (.var "inf") dist[u.toNat] inf (1 + 2) 1 hEvalDistU (by simp [evalExpr, hLkInfS]) hGeInf
           have hCondF : ∃ c, evalExpr envSel
@@ -1250,11 +1326,11 @@ private theorem outer_loop_exec
                          ("vis", .arrI32 vis1), ("n", .i32 n), ("src", .i32 src), ("inf", .i32 inf)]))
               (1 + 1) := by
             exact ExecStmt.declSome (v := .i32 0#32) (c := 1) (hEval := by simp [evalExpr]) (hTy := rfl)
-          obtain ⟨extra', dist1, v1, costRel, hEx', hRelExec, hDL1, hDB1, hMono1, hFix1, hGeU1, hRelU⟩ :=
+          obtain ⟨extra', dist1, v1, costRel, hEx', hRelExec, hDL1, hDB1, hPaths1, hDistTail, hMono1, hFix1, hGeU1, hRelU⟩ :=
             relax_loop_exec w vis1 n src inf u iter i1 i0Init lenDist mid hMid hn1 hnMax hWLen (by omega) hInf1 hInfMax hWBounds hu0 huLtN
               [] dist 0#32 (fun _ h => by simp at h) hDL (by decide) (by change (0 : Int) ≤ _; omega)
               (fun hu => ⟨(hDB u.toNat huDL (by omega)).1, hDistULtInf⟩)
-              hDB (fun _ _ _ _ h => by change _ < 0 at h; omega)
+              hDB hPaths (fun _ _ _ _ h => by change _ < 0 at h; omega)
           let iter1 : I32 := BitVec.ofInt 32 (iter.toInt + 1)
           have hiter1_toInt : iter1.toInt = iter.toInt + 1 := ofInt_toInt_eq _ (by omega) (by omega)
           have hiter1_nat : iter1.toInt = (iter1.toNat : Int) := i32_toInt_eq_toNat iter1 (by omega)
@@ -1343,9 +1419,10 @@ private theorem outer_loop_exec
               have hdistP_le_U : dist[p].toInt ≤ dist[u.toNat].toInt :=
                 hVisMin p u.toNat (by omega) huVL (by omega) huDL hpN (by omega) hvp (huVis0 huVL)
               rw [hFix1 p hpd (by omega) huDL hdistP_le_U]; omega
-          obtain ⟨envOut, dist', vis', costRest, hRest, hLkDO, hLkVO, hDLO, hVLO, hSrcO, hDBO, hRelO⟩ :=
+          obtain ⟨envOut, dist', vis', costRest, hRest, hLkDO, hLkVO, hDLO, hVLO, hSrcO, hDBO,
+              hPathsO, hDT, hVT, hSettled, hRelO⟩ :=
             ih mid1 dist1 vis1 iter1 hMid1 hDL1 hVL1 (by omega) (by omega) (by omega)
-              hSrcZ1 hDB1 hVB1 hCnt1 hVisInf1 hRel1 hVisMin1
+              hSrcZ1 hDB1 hPaths1 hVB1 hCnt1 hVisInf1 hRel1 hVisMin1
           exact ⟨envOut, dist', vis', _, ExecStmt.whileTrueNormal
             (hCond := eval_i32_lt_true envCur _ _ iter n 1 1 (by simp [evalExpr, hLkIter]) (by simp [evalExpr, hLkN]) hlt)
             (hTrue := by simp [Val.isTruthy, boolToI32, isTruthy_bool_true, isTruthy_bool_false])
@@ -1357,9 +1434,10 @@ private theorem outer_loop_exec
                 (ExecStmt.seqNormal hDeclV hRelExec))
               hStepIter)
             (hRest := hRest),
-            hLkDO, hLkVO, hDLO, hVLO, hSrcO, hDBO, hRelO⟩
+            hLkDO, hLkVO, hDLO, hVLO, hSrcO, hDBO, hPathsO, hDT.trans hDistTail,
+            hVT.trans (List.drop_set_of_lt (by omega)), hSettled, hRelO⟩
   exact hMeas (n.toInt - iter.toInt).toNat mid dist vis iter hMid hDL hVL hIt0 hItN rfl
-    hSrcZ hDB hVB hCnt hVisInf hRel hVisMin
+    hSrcZ hDB hPaths hVB hCnt hVisInf hRel hVisMin
 
 end C2Prop.Proof
 
@@ -1376,7 +1454,7 @@ theorem verified : C2Prop.Generated.obligation := by
       (.normal [("i", .i32 0#32), ("w", .arrI32 w), ("dist", .arrI32 dist), ("vis", .arrI32 vis),
                 ("n", .i32 n), ("src", .i32 src), ("inf", .i32 inf)])
       (1 + 1) := ExecStmt.declSome (hEval := by simp [evalExpr]) (hTy := rfl)
-  obtain ⟨dist1, vis1, i0, costInit, hInit, hDL1, hVL1, hD1, hV1⟩ :=
+  obtain ⟨dist1, vis1, i0, costInit, hInit, hDL1, hVL1, hTailD, hTailV, hD1, hV1⟩ :=
     init_loop_exec w n src inf dist.length vis.length hn1 hnMax hDistLen hVisLen dist vis 0#32
       (by decide) (by change (0 : Int) ≤ _; omega) rfl rfl
       (fun _ _ h => by change _ < 0 at h; omega)
@@ -1415,14 +1493,29 @@ theorem verified : C2Prop.Generated.obligation := by
     fun k hk hkn => Or.inl (hV1 k hk hkn)
   have hCnt0 : visCount vis1 n.toNat = (0#32 : I32).toNat :=
     visCount_eq_zero_of_all_zero vis1 n.toNat hV1
-  obtain ⟨envOut, dist', vis', costOuter, hOuter, hLkDO, hLkVO, hDLO, hVLO, hSrcO, hDBO, hRelO⟩ :=
+  have hPaths2 : Dijkstra.Realized w n.toNat src.toNat inf.toInt dist2 := by
+    intro v hv hn hlt
+    by_cases heq : src.toNat = v
+    · subst v
+      simp only [dist2, List.getElem_set_self, BitVec.toInt_zero]
+      exact .start
+    · have hd : v < dist1.length := by omega
+      rw [show dist2[v] = dist1[v] from List.getElem_set_ne heq _, hD1 v hd hn] at hlt
+      omega
+  obtain ⟨envOut, dist', vis', costOuter, hOuter, hLkDO, hLkVO, hDLO, hVLO, hSrcO, hDBO,
+      hPathsO, hDT, hVT, hSettled, hRelO⟩ :=
     outer_loop_exec w n src inf i0 dist.length vis.length hn1 hnMax hWLen hDistLen hVisLen hSrc0 hSrcN hInf1 hInfMax hWBounds
       [] dist2 vis1 0#32 (fun _ h => by simp at h) hDL2 hVL1
       (by decide) (by change (0 : Int) ≤ _; omega)
       (fun h => by simp [dist2, List.getElem_set_self])
-      hDB2 hVB1 hCnt0
+      hDB2 hPaths2 hVB1 hCnt0
       (fun p hpv _ hpN hp1 => False.elim (by have := hV1 p hpv hpN; omega))
       (fun p _ hpv _ _ _ hpN _ hp1 => False.elim (by have := hV1 p hpv hpN; omega))
       (fun p _ hpv _ _ _ hpN _ hp1 _ => False.elim (by have := hV1 p hpv hpN; omega))
-  refine ⟨envOut, _, ExecVoid.normalEnd rfl rfl (ExecStmt.seqNormal (ExecStmt.seqNormal (ExecStmt.seqNormal hDeclI hInit) hAsgnSrc) (ExecStmt.seqNormal hDeclIter hOuter)), dist', vis', hLkDO, hLkVO, hDLO, hVLO, hSrcO, hDBO, hRelO⟩
+  exact ⟨envOut, _, ExecVoid.normalEnd rfl rfl
+    (ExecStmt.seqNormal (ExecStmt.seqNormal (ExecStmt.seqNormal hDeclI hInit) hAsgnSrc)
+      (ExecStmt.seqNormal hDeclIter hOuter)),
+    dist', vis', hLkDO, hLkVO, hDLO, hVLO, hSrcO, hDBO, hRelO, hPathsO,
+    optimal_of_relaxed (by omega) hSrcO hDBO hRelO, hSettled,
+    hDT.trans ((List.drop_set_of_lt (by omega)).trans hTailD), hVT.trans hTailV⟩
 

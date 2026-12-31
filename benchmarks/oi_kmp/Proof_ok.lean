@@ -49,6 +49,65 @@ private theorem isBorder_extend (s : List C2Prop.I32) (i j : Nat)
     calc s[t]'ht1 = s[i]'hiLen := hEq.symm
       _ = s[i + 1 - (t + 1) + t]'ht2 := by congr 1; omega
 
+/-- Removing the final character of a nonempty border leaves a border of
+    the previous prefix. Its next character must match the current one. -/
+private theorem border_pred {s : List C2Prop.I32} {i k : Nat}
+    (hi : i < s.length) (h : isBorder s i (k + 1)) :
+    isBorder s (i - 1) k ∧ ∀ hk : k < s.length, s[i] = s[k] := by
+  rcases h with ⟨hle, heq⟩
+  refine ⟨⟨by omega, ?_⟩, ?_⟩
+  · intro t ht _ htk
+    rw [heq t ht (by omega) (by omega)]
+    congr 1
+    omega
+  · intro hk
+    symm
+    rw [heq k hk (by omega) (by omega)]
+    congr 1
+    omega
+
+/-- Any shorter border is also a border of the longer one. -/
+private theorem border_nested {s : List C2Prop.I32} {i j k : Nat}
+    (hi : i < s.length) (hj : isBorder s i j) (hk : isBorder s i k)
+    (hlt : k < j) : isBorder s (j - 1) k := by
+  rcases hj with ⟨hjLe, hjEq⟩
+  refine ⟨by omega, ?_⟩
+  intro t ht ht' htk
+  have h := hjEq (j - 1 + 1 - k + t) ht' (by omega) (by omega)
+  rw [hk.2 t ht (by omega) htk, h]
+  congr 1
+  omega
+
+/-- If a border of length k+1 ends at i, k is still among the candidates
+    at or below j. This bound survives every failure-link traversal. -/
+private def candidatesBounded (s : List C2Prop.I32) (i j : Nat) : Prop :=
+  ∀ k, isBorder s i (k + 1) → k ≤ j
+
+private theorem fallback_bound {s : List C2Prop.I32} {i j next : Nat}
+    (hi : i < s.length) (hj : j < s.length)
+    (hB : isBorder s (i - 1) j) (hMax : candidatesBounded s i j)
+    (hne : s[i] ≠ s[j]) (hNext : longestBorder s (j - 1) next) :
+    candidatesBounded s i next := by
+  intro k hk
+  have hpred := border_pred hi hk
+  have hlt : k < j := by
+    have hle := hMax k hk
+    have hne' : k ≠ j := by
+      intro heq
+      subst k
+      exact hne (hpred.2 hj)
+    omega
+  exact hNext.2 k (border_nested (by omega) hB hpred.1 hlt)
+
+private theorem longest_of_match {s : List C2Prop.I32} {i j : Nat}
+    (h : isBorder s i (j + 1)) (hMax : candidatesBounded s i j) :
+    longestBorder s i (j + 1) := by
+  refine ⟨h, ?_⟩
+  intro k hk
+  cases k with
+  | zero => exact Nat.zero_le _
+  | succ k => exact Nat.succ_le_succ (hMax k hk)
+
 private def isTmpJ (k : String) : Prop := k = "j"
 private def onlyTmpJ (extra : C2Prop.Env) : Prop := ∀ p ∈ extra, isTmpJ p.1
 
@@ -96,7 +155,7 @@ private def kmpOuterBody : C2Prop.CStmt :=
 
 private def piInv (s pi : List C2Prop.I32) (upto : Nat) : Prop :=
   ∀ (k : Nat) (hk : k < pi.length), k < upto →
-    0 ≤ pi[k].toInt ∧ pi[k].toInt ≤ k ∧ isBorder s k pi[k].toNat
+    0 ≤ pi[k].toInt ∧ pi[k].toInt ≤ k ∧ longestBorder s k pi[k].toNat
 
 private theorem kmp_inner_loop
     (s pi : List C2Prop.I32) (n i : C2Prop.I32) (extra : C2Prop.Env)
@@ -107,6 +166,7 @@ private theorem kmp_inner_loop
     ∀ (fuel : Nat) (j : C2Prop.I32),
       0 ≤ j.toInt → j.toInt ≤ i.toInt - 1 → j.toNat ≤ fuel →
       isBorder s (i.toNat - 1) j.toNat →
+      candidatesBounded s i.toNat j.toNat →
       ∃ j' cost,
         C2Prop.ExecStmt
           (("j", .i32 j) :: extra ++ [("i", .i32 i), ("s", .arrI32 s), ("pi", .arrI32 pi), ("n", .i32 n)])
@@ -115,6 +175,7 @@ private theorem kmp_inner_loop
           cost ∧
         0 ≤ j'.toInt ∧ j'.toInt ≤ i.toInt - 1 ∧
         isBorder s (i.toNat - 1) j'.toNat ∧
+        candidatesBounded s i.toNat j'.toNat ∧
         (j'.toNat = 0 ∨ ∀ (h1 : i.toNat < s.length) (h2 : j'.toNat < s.length), s[i.toNat]'h1 = s[j'.toNat]'h2) := by
   intro fuel
   have h1Int : (BitVec.ofInt 32 1).toInt = 1 := by decide
@@ -130,24 +191,24 @@ private theorem kmp_inner_loop
     simp [C2Prop.arrayGetChecked, hiLo, show i.toInt.toNat = i.toNat by omega, hiLtS]
   induction fuel with
   | zero =>
-    intro j hjLo hjHi hFuel hjB
+    intro j hjLo hjHi hFuel hjB hMax
     have hj0 : j.toInt = 0 := by
       have := i32_toInt_eq_toNat j hjLo; omega
-    refine ⟨j, 3 + 1 + 1, ?_, hjLo, hjHi, hjB, Or.inl (by
+    refine ⟨j, 3 + 1 + 1, ?_, hjLo, hjHi, hjB, hMax, Or.inl (by
       have := i32_toInt_eq_toNat j hjLo; omega)⟩
     apply C2Prop.ExecStmt.whileFalse (v := .i32 0#32) (c1 := 3 + 1)
     · dsimp only [kmpInnerCond, C2Prop.evalExpr, bind, Except.bind]
       simp [C2Prop.Env.lookup, hj0, C2Prop.boolToI32, C2Prop.Val.isTruthy]
     · rfl
   | succ k ih =>
-    intro j hjLo hjHi hFuel hjB
+    intro j hjLo hjHi hFuel hjB hMax
     have hjToNat := i32_toInt_eq_toNat j hjLo
     by_cases hjPos : 0 < j.toInt
     · have hjLtS : j.toNat < s.length := by omega
       have hGetSJ : C2Prop.arrayGetChecked (.arrI32 s) (.i32 j) = .ok (.i32 s[j.toNat]) := by
         simp [C2Prop.arrayGetChecked, hjLo, show j.toInt.toNat = j.toNat by omega, hjLtS]
       by_cases hEqSJ : s[i.toNat] = s[j.toNat]
-      · refine ⟨j, (3 + 7 + 1) + 1, ?_, hjLo, hjHi, hjB, Or.inr (fun _ _ => hEqSJ)⟩
+      · refine ⟨j, (3 + 7 + 1) + 1, ?_, hjLo, hjHi, hjB, hMax, Or.inr (fun _ _ => hEqSJ)⟩
         apply C2Prop.ExecStmt.whileFalse (v := .i32 0#32) (c1 := 3 + 7 + 1)
         · dsimp only [kmpInnerCond, C2Prop.evalExpr, bind, Except.bind]
           simp [C2Prop.Env.lookup, hLkS, hLkI, hjPos, hGetSI, hGetSJ, hEqSJ,
@@ -174,12 +235,16 @@ private theorem kmp_inner_loop
         have hjNextNatLt : jNext.toNat < j.toNat := by
           have hle : jNext.toInt ≤ (jm1.toNat : Int) := hNextInv.2.1
           omega
+        have hNext : longestBorder s (j.toNat - 1) jNext.toNat := by
+          dsimp only [jNext]
+          simpa [hjm1Nat] using hNextInv.2.2
         have hjNextB : isBorder s (i.toNat - 1) jNext.toNat :=
           isBorder_trans s (i.toNat - 1) j.toNat jNext.toNat (by omega) hjB
-            (by dsimp only [jNext]; simpa [hjm1Nat] using hNextInv.2.2) (by omega)
-        rcases ih jNext hNextInv.1 (by omega) (by omega) hjNextB with
-          ⟨j', costRest, hRest, hj'Lo, hj'Hi, hj'B, hj'Done⟩
-        refine ⟨j', (3 + 7 + 1) + (5 + 1) + costRest + 1, ?_, hj'Lo, hj'Hi, hj'B, hj'Done⟩
+            hNext.1 (by omega)
+        have hMaxNext := fallback_bound hiLtS hjLtS hjB hMax hNe hNext
+        rcases ih jNext hNextInv.1 (by omega) (by omega) hjNextB hMaxNext with
+          ⟨j', costRest, hRest, hj'Lo, hj'Hi, hj'B, hMax', hj'Done⟩
+        refine ⟨j', (3 + 7 + 1) + (5 + 1) + costRest + 1, ?_, hj'Lo, hj'Hi, hj'B, hMax', hj'Done⟩
         apply C2Prop.ExecStmt.whileTrueNormal (vc := .i32 1#32)
           (env1 := ("j", .i32 jNext) :: extra ++ [("i", .i32 i), ("s", .arrI32 s), ("pi", .arrI32 pi), ("n", .i32 n)])
         · dsimp only [kmpInnerCond, C2Prop.evalExpr, bind, Except.bind]
@@ -195,7 +260,7 @@ private theorem kmp_inner_loop
         · exact hRest
 
     · have hj0 : j.toInt = 0 := by omega
-      refine ⟨j, (3 + 1) + 1, ?_, hjLo, hjHi, hjB, Or.inl (by omega)⟩
+      refine ⟨j, (3 + 1) + 1, ?_, hjLo, hjHi, hjB, hMax, Or.inl (by omega)⟩
       apply C2Prop.ExecStmt.whileFalse (v := .i32 0#32) (c1 := 3 + 1)
       · dsimp only [kmpInnerCond, C2Prop.evalExpr, bind, Except.bind]
         simp [C2Prop.Env.lookup, hj0, C2Prop.boolToI32, C2Prop.Val.isTruthy]
@@ -269,10 +334,15 @@ private theorem kmp_outer_loop
               show im1.toInt.toNat = im1.toNat by omega, him1LtPi]
       let j0 : C2Prop.I32 := pi[im1.toNat]
       have hj0Inv := hInv im1.toNat him1LtPi (by omega)
+      have hj0Max : longestBorder s (i.toNat - 1) j0.toNat := by
+        dsimp only [j0]
+        simpa [him1Nat] using hj0Inv.2.2
+      have hBound0 : candidatesBounded s i.toNat j0.toNat :=
+        fun k hk => hj0Max.2 k (border_pred hiLtS hk).1
       rcases kmp_inner_loop s pi n i extra hET (by omega) hiLtN hiLtS hiLtPi (by omega) (by omega) hInv
           j0.toNat j0 hj0Inv.1 (by have : j0.toInt ≤ (im1.toNat : Int) := hj0Inv.2.1; omega)
-          (Nat.le_refl _) (by dsimp only [j0]; simpa [him1Nat] using hj0Inv.2.2) with
-        ⟨j1, cInner, hInner, hj1Lo, hj1Hi, hj1B, hj1Done⟩
+          (Nat.le_refl _) hj0Max.1 hBound0 with
+        ⟨j1, cInner, hInner, hj1Lo, hj1Hi, hj1B, hMax1, hj1Done⟩
       have hj1ToNat := i32_toInt_eq_toNat j1 hj1Lo
       have hj1LtS : j1.toNat < s.length := by omega
       have hGetSI : C2Prop.arrayGetChecked (.arrI32 s) (.i32 i) = .ok (.i32 s[i.toNat]) := by
@@ -282,7 +352,7 @@ private theorem kmp_outer_loop
         simp [C2Prop.arrayGetChecked, hj1Lo, show j1.toInt.toNat = j1.toNat by omega, hj1LtS]
       have ⟨j2, cIf, hj2Lo, hj2Hi, hj2B, hIf⟩ :
           ∃ j2 cIf,
-            0 ≤ j2.toInt ∧ j2.toInt ≤ i.toInt ∧ isBorder s i.toNat j2.toNat ∧
+            0 ≤ j2.toInt ∧ j2.toInt ≤ i.toInt ∧ longestBorder s i.toNat j2.toNat ∧
             C2Prop.ExecStmt
               (("j", .i32 j1) :: extra ++ [("i", .i32 i), ("s", .arrI32 s), ("pi", .arrI32 pi), ("n", .i32 n)])
               (.ite (.eq (.index "s" (.var "i")) (.index "s" (.var "j")))
@@ -302,7 +372,8 @@ private theorem kmp_outer_loop
             simp [C2Prop.i32AddChecked, hj2Rng, j2]
           refine ⟨j2, 7 + 4 + 1, by omega, by omega, ?_, ?_⟩
           · rw [hj2Nat]
-            exact isBorder_extend s i.toNat j1.toNat (by omega) hiLtS hj1LtS hj1B hEqS
+            exact longest_of_match
+              (isBorder_extend s i.toNat j1.toNat (by omega) hiLtS hj1LtS hj1B hEqS) hMax1
           · apply C2Prop.ExecStmt.iteTrue (v := .i32 1#32) (c1 := 7) (c2 := 4)
             · dsimp only [C2Prop.evalExpr, bind, Except.bind]
               have hlnS : (extra ++ [("i", C2Prop.Val.i32 i), ("s", C2Prop.Val.arrI32 s), ("pi", C2Prop.Val.arrI32 pi), ("n", C2Prop.Val.i32 n)]).lookup "s" = some (.arrI32 s) := hLkS
@@ -318,7 +389,15 @@ private theorem kmp_outer_loop
             · exact hz
             · exact absurd (heq hiLtS hj1LtS) hEqS
           refine ⟨j1, 7 + 0 + 1, hj1Lo, by omega, ?_, ?_⟩
-          · rw [hj1Zero]; exact isBorder_zero s i.toNat
+          · refine ⟨by rw [hj1Zero]; exact isBorder_zero s i.toNat, ?_⟩
+            intro len hlen
+            cases len with
+            | zero => exact Nat.zero_le _
+            | succ k =>
+              have hk := hMax1 k hlen
+              have heq : k = j1.toNat := by omega
+              subst k
+              exact (hEqS ((border_pred hiLtS hlen).2 hj1LtS)).elim
           · apply C2Prop.ExecStmt.iteFalse (v := .i32 0#32) (c1 := 7) (c2 := 0)
             · dsimp only [C2Prop.evalExpr, bind, Except.bind]
               have hlnS : (extra ++ [("i", C2Prop.Val.i32 i), ("s", C2Prop.Val.arrI32 s), ("pi", C2Prop.Val.arrI32 pi), ("n", C2Prop.Val.i32 n)]).lookup "s" = some (.arrI32 s) := hLkS
@@ -442,7 +521,8 @@ theorem verified : obligation := by
       rw [hget]
       refine ⟨by omega, by omega, ?_⟩
       have : (BitVec.ofInt 32 0).toNat = 0 := by decide
-      rw [this]; exact isBorder_zero s 0
+      rw [this]
+      exact ⟨isBorder_zero s 0, fun _ h => h.1⟩
     have hTail0 : ∀ (t : Nat) (h1 : t < pi0.length) (h2 : t < pi.length), n.toNat ≤ t → pi0[t] = pi[t] := by
       intro t h1 h2 hge
       exact List.getElem_set_ne (by omega) _

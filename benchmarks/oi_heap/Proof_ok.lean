@@ -223,6 +223,7 @@ private theorem heap_loop (h0 : List C2Prop.I32) (n : C2Prop.I32)
       onlyTmp extra →
       h.length = h0.length →
       List.Perm h h0 →
+      h.drop n.toNat = h0.drop n.toNat →
       0 ≤ i.toInt →
       i.toInt < n.toInt →
       n.toNat - i.toNat ≤ k →
@@ -237,6 +238,7 @@ private theorem heap_loop (h0 : List C2Prop.I32) (n : C2Prop.I32)
         onlyTmp extra' ∧
         h'.length = h0.length ∧
         List.Perm h' h0 ∧
+        h'.drop n.toNat = h0.drop n.toNat ∧
         isMinHeap h' n.toNat := by
   have h1Int : (1#32 : C2Prop.I32).toInt = 1 := rfl
   have h2Int : (2#32 : C2Prop.I32).toInt = 2 := rfl
@@ -244,11 +246,11 @@ private theorem heap_loop (h0 : List C2Prop.I32) (n : C2Prop.I32)
   intro k
   induction k with
   | zero =>
-    intro extra h i hET hLen hPerm hiLo hiHi hk hAlmost hGrand
+    intro extra h i hET hLen hPerm hTail hiLo hiHi hk hAlmost hGrand
     have hiToNat := i32_toInt_eq_toNat i hiLo
     omega
   | succ k ih =>
-    intro extra h i hET hLen hPerm hiLo hiHi hk hAlmost hGrand
+    intro extra h i hET hLen hPerm hTail hiLo hiHi hk hAlmost hGrand
     have hiToNat := i32_toInt_eq_toNat i hiLo
     have h2iLo : (-2147483648 : Int) ≤ 2 * i.toInt := by omega
     have h2iHi : 2 * i.toInt ≤ 2147483647 := by omega
@@ -389,7 +391,7 @@ private theorem heap_loop (h0 : List C2Prop.I32) (n : C2Prop.I32)
             · subst hpi
               exact Int.le_trans hStop (hBestMin' (2 * i.toNat + 2) hr hlt (Or.inr rfl))
             · exact hAlmost.2 p hp hr hpi hlt
-        refine ⟨e3, h, i, 7 + (((((5 + 1) + (3 + 1) + (1 + 1)) + cIfBest) + (7 + 1 + 1))) + 1, ?_, hET3, hLen, hPerm, hMin⟩
+        refine ⟨e3, h, i, 7 + (((((5 + 1) + (3 + 1) + (1 + 1)) + cIfBest) + (7 + 1 + 1))) + 1, ?_, hET3, hLen, hPerm, hTail, hMin⟩
         apply C2Prop.ExecStmt.whileTrueBroke (vc := .i32 1#32)
         · dsimp only [heapCond, C2Prop.evalExpr, bind, Except.bind]
           simp [hLkN_eq, hLkI_eq, hMul2, hAddL, hHasLeft, C2Prop.boolToI32]
@@ -430,6 +432,9 @@ private theorem heap_loop (h0 : List C2Prop.I32) (n : C2Prop.I32)
         have hLen2 : h2.length = h0.length := by simp [h2, h1, hLen]
         have hPerm2 : List.Perm h2 h0 :=
           (perm_set_swap h i.toNat best.toNat hiLen hbLen (by omega)).trans hPerm
+        have hTail2 : h2.drop n.toNat = h0.drop n.toNat := by
+          unfold h2 h1
+          rw [List.drop_set_of_lt (by omega), List.drop_set_of_lt (by omega), hTail]
         have hStep := swap_heap_step h n.toNat i.toNat best.toNat
           (by omega) (by omega) hbLtN hbChild hAlmost hGrand hBestMin' hSwap
         have hAlmost2 : isAlmostMinHeap h2 n.toNat best.toNat := hStep.1
@@ -440,8 +445,8 @@ private theorem heap_loop (h0 : List C2Prop.I32) (n : C2Prop.I32)
           rcases List.mem_cons.mp hp with rfl | hp'
           · exact Or.inr (Or.inr (Or.inr rfl))
           · exact hET3 p hp'
-        rcases ih e4 h2 best hET4 hLen2 hPerm2 hbLo (by omega) (by omega) hAlmost2 hGrand2 with
-          ⟨extra', h', i', costRest, hRest, hET', hLen', hPerm', hMin'⟩
+        rcases ih e4 h2 best hET4 hLen2 hPerm2 hTail2 hbLo (by omega) (by omega) hAlmost2 hGrand2 with
+          ⟨extra', h', i', costRest, hRest, hET', hLen', hPerm', hTail', hMin'⟩
         have hLkH4 := lookup_append_onlyTmp hET4 (k := "h") (by simp [isTmp])
           [("h", .arrI32 h), ("n", .i32 n), ("i", .i32 i)]
         have hLkI4 := lookup_append_onlyTmp hET4 (k := "i") (by simp [isTmp])
@@ -450,7 +455,7 @@ private theorem heap_loop (h0 : List C2Prop.I32) (n : C2Prop.I32)
           [("h", .arrI32 h1), ("n", .i32 n), ("i", .i32 i)]
         refine ⟨extra', h', i',
                 7 + (((((((((5 + 1) + (3 + 1) + (1 + 1)) + cIfBest) + (7 + 0 + 1)) + (3 + 1)) + (1 + 3 + 2)) + (1 + 1 + 2)) + (1 + 1))) + costRest + 1,
-                ?_, hET', hLen', hPerm', hMin'⟩
+                ?_, hET', hLen', hPerm', hTail', hMin'⟩
         apply C2Prop.ExecStmt.whileTrueNormal (vc := .i32 1#32)
           (env1 := e4 ++ [("h", .arrI32 h2), ("n", .i32 n), ("i", .i32 best)])
         · dsimp only [heapCond, C2Prop.evalExpr, bind, Except.bind]
@@ -508,7 +513,7 @@ private theorem heap_loop (h0 : List C2Prop.I32) (n : C2Prop.I32)
           exact hAlmost.1 p hp hl (by intro hpi; subst hpi; omega) hlt
         · intro p hp hr hlt
           exact hAlmost.2 p hp hr (by intro hpi; subst hpi; omega) hlt
-      refine ⟨extra, h, i, 8, ?_, hET, hLen, hPerm, hMin⟩
+      refine ⟨extra, h, i, 8, ?_, hET, hLen, hPerm, hTail, hMin⟩
       apply C2Prop.ExecStmt.whileFalse (v := .i32 0#32) (c1 := 7)
       · dsimp only [heapCond, C2Prop.evalExpr, bind, Except.bind]
         simp [hLkN0, hLkI0, C2Prop.Env.lookup, hMul2, hAddL, hHasLeft, C2Prop.boolToI32]
@@ -520,14 +525,14 @@ theorem verified : C2Prop.Generated.obligation := by
   have hNtoNat := i32_toInt_eq_toNat n hNLo
   have hiToNat := i32_toInt_eq_toNat i hiLo
   rcases heap_loop h n hNLo hNHi hNMax n.toNat [] h i
-    (by intro p hp; nomatch hp) rfl List.Perm.rfl hiLo hiHi (by omega) hAlmost hGrand with
-    ⟨extra', h', i', cost, hLoop, hET', hLen', hPerm', hMin'⟩
+    (by intro p hp; nomatch hp) rfl List.Perm.rfl rfl hiLo hiHi (by omega) hAlmost hGrand with
+    ⟨extra', h', i', cost, hLoop, hET', hLen', hPerm', hTail', hMin'⟩
   refine ⟨extra' ++ [("h", .arrI32 h'), ("n", .i32 n), ("i", .i32 i')], cost, ?_, ?_⟩
   · apply C2Prop.ExecVoid.normalEnd (env := [("h", .arrI32 h), ("n", .i32 n), ("i", .i32 i)])
     · rfl
     · rfl
     · exact hLoop
-  · refine ⟨h', ?_, hLen', hPerm', hMin'⟩
+  · refine ⟨h', ?_, hLen', hPerm', hTail', hMin'⟩
     have hLkH := lookup_append_onlyTmp hET' (k := "h") (by simp [isTmp])
       [("h", .arrI32 h'), ("n", .i32 n), ("i", .i32 i')]
     simpa [C2Prop.Env.lookup] using hLkH

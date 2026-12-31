@@ -54,6 +54,31 @@ run_case() {
   fi
 }
 
+# Check the benchmark specifications on known good and bad outputs.
+# Keep Lake products out of the repository and use the pinned toolchain.
+echo ""
+echo "=== Case: Algorithm specification checks ==="
+(
+  export PATH="$HOME/.elan/bin:$PATH"
+  specs="$TMP_TEST/specs"
+  mkdir -p "$specs"
+  cp -r "$REPO_ROOT"/lean/{lean-toolchain,lakefile.toml,C2Prop.lean,C2Prop} "$specs/"
+  cp "$REPO_ROOT"/tests/{SpecChecks,ArraySpecChecks}.lean "$specs/"
+  cd "$specs"
+  lake build C2Prop
+  export LEAN_PATH="$specs/.lake/build/lib/lean:$specs"
+  for bench in array_max bellman_ford binary_search linear_search \
+               oi_dijkstra oi_heap oi_kmp prefix_sum; do
+    mkdir -p "benchmarks/$bench"
+    cp "$BENCH/$bench/Spec.lean" "benchmarks/$bench/"
+    lean -o "benchmarks/$bench/Spec.olean" "benchmarks/$bench/Spec.lean"
+  done
+  lean -DwarningAsError=true SpecChecks.lean
+  lean -DwarningAsError=true ArraySpecChecks.lean
+)
+echo "[PASS] Algorithm specification checks"
+PASS=$((PASS + 1))
+
 # Phase 1 regression tests
 run_case "add_ok"     "$BENCH/add_u32/add_ok.c"    "$BENCH/add_u32/Spec.lean" "$BENCH/add_u32/Proof_ok.lean"     "VERIFIED"
 run_case "add_buggy"  "$BENCH/add_u32/add_buggy.c" "$BENCH/add_u32/Spec.lean" "$BENCH/add_u32/Proof_refute.lean" "REFUTED"

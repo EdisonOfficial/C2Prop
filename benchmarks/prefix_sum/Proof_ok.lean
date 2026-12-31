@@ -19,9 +19,13 @@ private theorem psLoop_correct (a : List C2Prop.I32) (n : C2Prop.I32)
     (hOutLen : n.toInt ≤ out.length)
     (hAccLo : -(i.toInt * 1000) ≤ acc.toInt)
     (hAccHi : acc.toInt ≤ i.toInt * 1000)
-    (hk : i.toNat + k = n.toNat) :
+    (hk : i.toNat + k = n.toNat)
+    (hAcc : acc.toInt = prefixTotal a i.toNat)
+    (hPrefix : prefixValues a out i.toNat) :
     ∃ (acc' : C2Prop.I32) (out' : List C2Prop.I32) (cost : Nat),
       out'.length = out.length ∧
+      prefixValues a out' n.toNat ∧
+      out'.drop n.toNat = out.drop n.toNat ∧
       C2Prop.ExecStmt
         [("acc", .i32 acc), ("i", .i32 i), ("a", .arrI32 a), ("out", .arrI32 out), ("n", .i32 n)]
         psLoop
@@ -30,7 +34,7 @@ private theorem psLoop_correct (a : List C2Prop.I32) (n : C2Prop.I32)
   | zero =>
       have hin : i = n := BitVec.eq_of_toNat_eq (by omega)
       subst hin
-      refine ⟨acc, out, 4, rfl, ?_⟩
+      refine ⟨acc, out, 4, rfl, hPrefix, rfl, ?_⟩
       apply C2Prop.ExecStmt.whileFalse (v := .i32 (0 : BitVec 32)) (c1 := 3)
       · simp [C2Prop.evalExpr, C2Prop.Env.lookup, C2Prop.evalCmpOp,
               C2Prop.boolToI32, bind, Except.bind]
@@ -97,9 +101,26 @@ private theorem psLoop_correct (a : List C2Prop.I32) (n : C2Prop.I32)
         · simp [C2Prop.evalExpr, C2Prop.Env.lookup, C2Prop.evalBinOp,
                 C2Prop.i32AddChecked, h1, hI1Range, i1, bind, Except.bind]
         · rfl
-      obtain ⟨acc', out', cRest, hLen', hRest⟩ :=
-        ih i1 acc1 out1 (by omega) (by omega) (by omega) (by omega) (by omega)
-      refine ⟨acc', out', 3 + ((6 + 4) + 4) + cRest + 1, by omega, ?_⟩
+      have hiEq : i.toInt.toNat = i.toNat := by omega
+      have hAcc1 : acc1.toInt = prefixTotal a i1.toNat := by
+        rw [hi1Nat, hacc1Int, hAcc]
+        unfold prefixTotal
+        rw [List.take_succ_eq_append_getElem (show i.toNat < a.length by omega)]
+        simp only [List.map_append, List.map_cons, List.map_nil, List.sum_append,
+          List.sum_singleton, hiEq]
+      have hPrefix1 : prefixValues a out1 i1.toNat := by
+        intro j hj hlt
+        by_cases h : i.toInt.toNat = j
+        · subst j
+          rw [show out1[i.toInt.toNat] = acc1 from List.getElem_set_self hj]
+          rw [hAcc1, hi1Nat, hiEq]
+        · have hj' : j < out.length := by omega
+          rw [show out1[j] = out[j] from List.getElem_set_ne h _]
+          exact hPrefix j hj' (by omega)
+      obtain ⟨acc', out', cRest, hLen', hValues, hTail, hRest⟩ :=
+        ih i1 acc1 out1 (by omega) (by omega) (by omega) (by omega) (by omega) hAcc1 hPrefix1
+      refine ⟨acc', out', 3 + ((6 + 4) + 4) + cRest + 1, by omega,
+        hValues, hTail.trans (List.drop_set_of_lt (by omega)), ?_⟩
       apply C2Prop.ExecStmt.whileTrueNormal (vc := .i32 (1 : BitVec 32)) (c1 := 3) (c2 := 14)
       · simp [C2Prop.evalExpr, C2Prop.Env.lookup, C2Prop.evalCmpOp,
               C2Prop.boolToI32, hiIntLtN, bind, Except.bind]
@@ -124,13 +145,13 @@ theorem verified : C2Prop.Generated.obligation := by
     apply C2Prop.ExecStmt.declSome
     · simp [C2Prop.evalExpr]
     · rfl
-  have h0Nat : (BitVec.ofInt 32 0).toNat = 0 := rfl
-  obtain ⟨acc', out', cLoop, hOutLen', hLoop⟩ :=
+  obtain ⟨acc', out', cLoop, hOutLen', hValues, hTail, hLoop⟩ :=
     psLoop_correct a n hNLo hN1000 hNLeA hBound n.toNat
       (BitVec.ofInt 32 0) (BitVec.ofInt 32 0) out
       (by decide) hNLeO (by decide) (by decide) (by simp)
+      (by simp [prefixTotal]) (by intro j _ h; exact False.elim (Nat.not_lt_zero j h))
   refine ⟨[("acc", .i32 acc'), ("i", .i32 n), ("a", .arrI32 a), ("out", .arrI32 out'), ("n", .i32 n)],
           (2 + 2) + cLoop, ?_, ?_⟩
   · apply C2Prop.ExecVoid.normalEnd rfl rfl
     exact C2Prop.ExecStmt.seqNormal (C2Prop.ExecStmt.seqNormal hD1 hD2) hLoop
-  · simp [prefix_sumSpec, C2Prop.Env.lookup, hOutLen', hNLeO]
+  · simp [prefix_sumSpec, C2Prop.Env.lookup, hOutLen', hNLeO, hValues, hTail]
